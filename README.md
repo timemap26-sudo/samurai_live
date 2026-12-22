@@ -31,7 +31,9 @@ python3 -m http.server 8000
 | 檔案 | 內容 |
 | --- | --- |
 | `js/main.js` | 遊戲流程、敵人、命中判定 |
-| `js/tracker.js` | 鏡頭與手部追蹤 |
+| `js/tracker.js` / `js/worker.js` / `js/core.js` | 鏡頭與手部追蹤（在背景執行緒跑） |
+| `js/motion.js` | 用畫面變化判斷揮刀的時機與方向，手糊掉也有效 |
+| `js/blade.js` | 補償延遲、播放斬擊動作 |
 | `js/stick.js` | 辨識手裡的棍子 |
 | `js/sword.js` | 武士刀的姿勢、刀光、繪製 |
 | `js/art.js` | 角色與場景 |
