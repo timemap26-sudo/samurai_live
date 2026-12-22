@@ -1,5 +1,6 @@
 import { drawFighter, drawDummy, drawPoster, shuriken, INK } from './art.js';
-import { Sword, STYLES, handHull } from './sword.js';
+import { Sword, STYLES } from './sword.js';
+import { drawScene, mount, SCENES } from './scene.js';
 import * as cam from './tracker.js';
 import * as snd from './audio.js';
 import { fx, tick as fxTick, clearFx, ink, sparks, flash, word, smoke, slice, drawSmoke, drawPetals, drawHalves, drawTop } from './fx.js';
@@ -9,13 +10,13 @@ const R = Math.random, clamp = (v, a, b) => Math.min(b, Math.max(a, v)), lerp = 
 const store = { get: (k, d) => { try { return localStorage.getItem('sl.' + k) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem('sl.' + k, v); } catch {} } };
 const DEBUG = new URLSearchParams(location.search).has('debug');
 
-let W = 0, H = 0, M = 0, scene = 'menu', mode = 'touch', style = STYLES[store.get('blade', 'ao')] ? store.get('blade', 'ao') : 'ao', wake, posterAt = 0;
+let W = 0, H = 0, M = 0, D = 1, pipRight = store.get('pip') === 'r', scene = 'menu', mode = 'touch', style = STYLES[store.get('blade', 'ao')] ? store.get('blade', 'ao') : 'ao', wake, posterAt = 0;
 let swords = [new Sword(), new Sword()], pointer = null, view = null, fps = 60;
 let G; // current game
 
 function resize() {
   W = innerWidth; H = innerHeight; M = Math.min(W, H);
-  const d = Math.min(devicePixelRatio || 1, 1.5); cv.width = Math.round(W * d); cv.height = Math.round(H * d); c.setTransform(d, 0, 0, d, 0, 0);
+  const d = D = Math.min(devicePixelRatio || 1, 1.5); cv.width = Math.round(W * d); cv.height = Math.round(H * d); c.setTransform(d, 0, 0, d, 0, 0);
   posterAt = 0;
 }
 addEventListener('resize', resize); resize();
@@ -52,7 +53,7 @@ function spawn(type) {
 function box(f) {
   const e = f.p * f.p * .35 + f.p * .65, near = Math.min(H * .86, W * 1.02) * FOES[f.type].size;
   const h = lerp(near * .34, near, e), y = lerp(H * .66, H * (f.type === 'shogun' ? 1.13 : H > W ? .92 : .96), e), sw = Math.sin(f.t0 * 1.3 + f.ph) * .02 * W * (f.st === 'come' ? 1 : .2);
-  return { x: clamp(f.x, .08, .92) * W + sw, y, h, s: h / 660, r: h * .125, top: y - h * .9, bot: y - h * .34 };
+  return { x: (.5 + (clamp(f.x, .08, .92) - .5) * lerp(.8, 1, e)) * W + sw, y, h, s: h / 660, r: h * .125, top: y - h * .9, bot: y - h * .34 };
 }
 const dummyBox = () => { const h = Math.min(H * .78, W * .9), port = H > W; let x = .5 * W, y = H * .98;
   if (scene === 'over') { x = port ? W * .5 : W * .77; y = port ? H * .46 : H * .97; } const k = scene === 'over' && port ? Math.min(h, H * .4) : h; return { x, y, h: k, s: k / 690, r: k * .13, top: y - k * .92, bot: y - k * .25 }; };
@@ -133,8 +134,8 @@ function step(dt, now) {
   G.time = (G.time || 0) + dt; G.t += dt; G.cutAt += dt; if (G.dummy) G.dummy.born += dt;
   G.hurt = Math.max(0, G.hurt - dt); G.comboT -= dt; if (G.comboT <= 0) G.combo = 0;
   if (G.phase === 'ready') {
-    if (G.seenHand || mode === 'touch') setHint(mode === 'touch' ? '用手指快速劃過草人' : '揮刀，斬開草人');
-    else setHint(G.t < 9 ? (mode === 'rear' ? '把另一隻手伸到鏡頭前，握拳像拿著刀' : '面對鏡頭，舉起拳頭，像握著刀柄') : '還看不到手。離鏡頭約一公尺、開亮一點，或直接用手指劃');
+    if (G.seenHand || mode === 'touch') setHint(mode === 'touch' ? '用手指快速劃過草人' : hands.some(h => h.stick) ? '認出棍子了！揮下去，斬開草人' : '揮刀，斬開草人');
+    else setHint(G.t < 9 ? (mode === 'rear' ? '把另一隻手伸到鏡頭前，握拳像拿著刀' : '面對鏡頭，舉起拳頭，或握一支棍子') : '還看不到手。離鏡頭約一公尺、開亮一點，或直接用手指劃');
     if (G.dummy.cut && G.cutAt > 1.1) { G.dummy = null; startWave(); }
   }
   if (G.phase === 'wave') {
@@ -181,7 +182,7 @@ let hintNow = ''; const setHint = t => { if (t !== hintNow) { hintNow = t; $('hi
 
 // ---------- input
 function camView() {
-  const vw = cam.video.videoWidth || 1280, vh = cam.video.videoHeight || 720, scale = Math.max(W / vw, H / vh);
+  const vw = cam.video.videoWidth || 1280, vh = cam.video.videoHeight || 720, scale = Math.max(W / vw, H / vh) * 1.2; // reach the screen edges without leaving the camera's view
   return view = { vw, vh, scale, ox: (W - vw * scale) / 2, oy: (H - vh * scale) / 2, mirror: mode === 'front', W, H };
 }
 let hands = [];
@@ -192,7 +193,7 @@ function readInput(now) {
       hands = poses;
       if (poses.length && G) { if (!G.seenHand) { G.seenHand = true; snd.play('draw'); } G.sinceHand = 0; }
       for (const p of poses) {
-        const sw = swords[p.id], back = now - sw.seen > 1500, L = clamp(p.palm * 6.6, M * .42, M * .82);
+        const sw = swords[p.id], back = now - sw.seen > 1500, L = M * .64; p.palm = M * .085;
         const st = sw.update(p, L, M * 2.4, now); if (back && G?.phase !== 'ready') snd.play('draw');
         if (scene === 'play' || scene === 'over') sweep(sw, st, now);
       }
@@ -201,33 +202,40 @@ function readInput(now) {
   if (pointer) {
     const sw = swords[0], ax = W * .5, ay = H * 1.12, dx = pointer.x - ax, dy = pointer.y - ay, d = Math.hypot(dx, dy) || 1, a = [dx / d, dy / d, 0], L = M * .62, palm = M * .085, k = L + palm * .9;
     const right = pointer.x >= (sw.lastX ?? pointer.x); sw.lastX = pointer.x;
-    const st = sw.update({ x: pointer.x - a[0] * k, y: pointer.y - a[1] * k, a, e: right ? [-a[1], a[0], 0] : [a[1], -a[0], 0], palm, hand: null, t: now }, L, 1e9, now);
+    const st = sw.update({ x: pointer.x - a[0] * k, y: pointer.y - a[1] * k, a, e: right ? [-a[1], a[0], 0] : [a[1], -a[0], 0], palm, t: now }, L, 1e9, now);
     if (scene === 'play' || scene === 'over') sweep(sw, st, now);
   }
 }
-cv.addEventListener('pointerdown', e => { snd.unlock(); if (scene !== 'play' && scene !== 'over') return; if (!pointer) { swords[0].seen = -1e9; swords[0].lastX = undefined; } pointer = { id: e.pointerId, x: e.clientX, y: e.clientY }; if (G) G.sinceHand = 0; });
+cv.addEventListener('pointerdown', e => { snd.unlock(); if (scene !== 'play' && scene !== 'over') return; { const b = pipBox(); if (b && e.clientX > b.x - b.b && e.clientX < b.x + b.w + b.b && e.clientY > b.y - b.b && e.clientY < b.y + b.h + b.b) { pipRight = !pipRight; store.set('pip', pipRight ? 'r' : 'l'); return; } }
+  if (!pointer) { swords[0].seen = -1e9; swords[0].lastX = undefined; } pointer = { id: e.pointerId, x: e.clientX, y: e.clientY }; if (G) G.sinceHand = 0; });
 addEventListener('pointermove', e => { if (pointer?.id === e.pointerId) { pointer.x = e.clientX; pointer.y = e.clientY; } });
 for (const n of ['pointerup', 'pointercancel']) addEventListener(n, e => { if (pointer?.id === e.pointerId) pointer = null; });
 for (const n of ['gesturestart', 'dblclick', 'contextmenu']) document.addEventListener(n, e => e.preventDefault());
 document.addEventListener('touchmove', e => { if (scene !== 'menu') e.preventDefault(); }, { passive: false });
 
 // ---------- render
-function backdrop(t) {
-  if (mode !== 'touch' && cam.hasStill()) {
-    const v = view || camView(); c.save(); if (v.mirror) { c.translate(W, 0); c.scale(-1, 1); }
-    c.drawImage(cam.still, v.ox, v.oy, v.vw * v.scale, v.vh * v.scale); c.restore();
-    c.fillStyle = 'rgba(22,34,84,.26)'; c.fillRect(0, 0, W, H);
-  } else {
-    const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#1b3a78'); g.addColorStop(.62, '#6fa6cc'); g.addColorStop(1, '#6fa6cc');
-    c.fillStyle = g; c.fillRect(0, 0, W, H); c.fillStyle = '#e23b22'; c.beginPath(); c.arc(W * .5, H * .4, M * .24, 0, 7); c.fill();
-    c.fillStyle = '#3f78b5'; c.beginPath(); c.moveTo(0, H * .621); for (let x = 0; x <= W + 24; x += 24) c.lineTo(x, H * .621 - M * .1 * Math.abs(Math.sin(x * 3 / M + 1)) - M * .04); c.lineTo(W, H * .621); c.fill();
-    const q = c.createLinearGradient(0, H * .62, 0, H); q.addColorStop(0, '#2f5e9e'); q.addColorStop(1, '#16224a'); c.fillStyle = q; c.fillRect(0, H * .62, W, H * .38 + 2);
+/** Side window for the camera; tap it to move it to the other side. */
+function pipBox() {
+  if (mode === 'touch' || !cam.hasStill()) return null;
+  const r = cam.still.width / cam.still.height, port = H > W, over = scene === 'over', w = r > 1 ? M * (port ? .3 : .32) : M * .22, h = w / r, b = M * .02, m = M * .025 + b;
+  return { x: (over ? !port : pipRight) ? W - w - m : m, y: (over && port ? H * .45 : H) - h - m, w, h, b };
+}
+function drawPip() {
+  const p = pipBox(); if (!p) return;
+  const mir = mode === 'front', seen = hands.length > 0; mount(c, p.x, p.y, p.w, p.h, p.b, seen);
+  c.save(); c.beginPath(); c.rect(p.x, p.y, p.w, p.h); c.clip();
+  c.save(); if (mir) { c.translate(p.x * 2 + p.w, 0); c.scale(-1, 1); } c.drawImage(cam.still, p.x, p.y, p.w, p.h); c.restore();
+  c.lineCap = 'round';
+  for (const h of hands) { // small drawn blade, so it is clear what the camera sees
+    const q = i => [p.x + (mir ? 1 - h.raw[i].x : h.raw[i].x) * p.w, p.y + h.raw[i].y * p.h], a = q(5), b = q(17), gx = (a[0] + b[0]) / 2, gy = (a[1] + b[1]) / 2, l = h.stick ? h.stick.len * p.h : p.h * .42;
+    for (const [w, col] of [[7, INK], [3.5, h.stick ? '#ffcf5c' : '#fff']]) { c.beginPath(); c.moveTo(gx - h.a[0] * l * .25, gy - h.a[1] * l * .25); c.lineTo(gx + h.a[0] * l, gy + h.a[1] * l); c.lineWidth = w; c.strokeStyle = col; c.stroke(); }
   }
+  c.restore();
 }
 function render(now, dt) {
-  const t = now / 1000; c.save();
+  c.save();
   if (G.shake > .3) { c.translate((R() - .5) * G.shake, (R() - .5) * G.shake); G.shake *= Math.exp(-9 * dt); }
-  backdrop(t); drawPetals(c); drawSmoke(c);
+  drawScene(c, W, H, D, (Math.max(0, G.wave - 1) / 3 | 0) % SCENES, dt); drawPetals(c); drawSmoke(c);
   if (G.dummy && !G.dummy.cut && G.dummy.born > 0) { const b = dummyBox(); shadow(b); c.save(); c.globalAlpha = clamp(G.dummy.born * 3, 0, 1); c.translate(b.x, b.y); c.scale(b.s, b.s); drawDummy(c, G.time); c.restore(); }
   for (const f of [...G.foes].sort((a, b) => a.p - b.p)) {
     const b = box(f); shadow(b); c.save(); c.globalAlpha = clamp((G.time - (f.at ??= G.time)) * 4, 0, 1); c.translate(b.x + (f.hit ? (R() - .5) * 14 : 0), b.y); c.scale(b.s, b.s); paintFoe(f)(c); c.restore();
@@ -237,14 +245,11 @@ function render(now, dt) {
   for (const s of G.stars) { if (s.p > .35) { c.strokeStyle = `rgba(255,74,46,${s.p})`; c.lineWidth = 4; c.beginPath(); c.arc(s.sx, s.sy, s.sr * (2.6 - 1.4 * s.p), 0, 7); c.stroke(); } shuriken(c, s.sx, s.sy, s.sr, s.t * 14); }
   for (const s of swords) {
     s.drawTrail(c, STYLES[style], now, M * .035); s.draw(c, STYLES[style], now);
-    if (s.pose?.hand && s.active(now) && hands.some(h => h === s.pose)) { // real fingers wrap the handle
-      const h = handHull(s.pose.hand); c.save(); c.beginPath(); h.forEach((q, i) => { const n = h[(i + 1) % h.length]; const mx = (q[0] + n[0]) / 2, my = (q[1] + n[1]) / 2; i ? c.quadraticCurveTo(q[0], q[1], mx, my) : c.moveTo(mx, my); }); c.quadraticCurveTo(h[0][0], h[0][1], (h[0][0] + h[1][0]) / 2, (h[0][1] + h[1][1]) / 2); c.clip(); backdrop(t); c.restore();
-    }
   }
-  drawTop(c); c.restore();
+  drawPip(); drawTop(c); c.restore();
   if (G.hurt > 0) { const g = c.createRadialGradient(W / 2, H / 2, M * .3, W / 2, H / 2, Math.hypot(W, H) * .55); g.addColorStop(0, 'rgba(226,59,34,0)'); g.addColorStop(1, `rgba(226,59,34,${Math.min(.8, G.hurt * .7)})`); c.fillStyle = g; c.fillRect(0, 0, W, H); }
   if (scene === 'play' && G.combo >= 3) { const z = M * .1; c.font = `${z}px Brush, serif`; c.textAlign = 'right'; c.textBaseline = 'top'; c.lineJoin = 'round'; c.lineWidth = z * .16; c.strokeStyle = INK; const s = `${G.combo}連擊`, y = 78; c.strokeText(s, W - 22, y); c.fillStyle = G.combo >= 10 ? '#ff6a4d' : '#fff'; c.fillText(s, W - 22, y); }
-  if (DEBUG) { c.fillStyle = '#0f0'; c.font = '14px monospace'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText(`${fps.toFixed(0)} fps ${cam.info()} hands ${hands.length} speed ${(swords[0].speed / M).toFixed(1)}`, 20, H - 30); for (const h of hands) for (const q of h.hand) c.fillRect(q[0] - 2, q[1] - 2, 4, 4); }
+  if (DEBUG) { c.fillStyle = '#0f0'; c.font = '14px monospace'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText(`${fps.toFixed(0)} fps ${cam.info()} hands ${hands.length} speed ${(swords[0].speed / M).toFixed(1)} stick ${hands.map(h => h.stick ? (h.stick.seen ? 'seen' : 'held') : '-')}`, 20, H - 30); }
 }
 function shadow(b) { c.fillStyle = 'rgba(21,18,29,.35)'; c.beginPath(); c.ellipse(b.x, b.y - 4, b.h * .24, b.h * .035, 0, 0, 7); c.fill(); }
 
@@ -258,13 +263,13 @@ function frame(now) {
   let g = dt; if (G.stop > 0) { G.stop -= dt; g = 0; } else if (G.slow > 0) { G.slow -= dt; g = dt * .28; }
   if (g) step(g, n);
   fxTick(g || .001, W, H); swords.forEach(s => s.tick(n, dt)); G.sinceHand += dt;
-  if (scene === 'play' && G.phase !== 'ready') setHint(mode !== 'touch' && G.sinceHand > 2.5 ? '看不到你的手，把拳頭舉到畫面裡' : '');
+  if (scene === 'play' && G.phase !== 'ready') setHint(mode !== 'touch' && G.sinceHand > 2.5 ? '看不到你的手，把拳頭舉到鏡頭前' : '');
   if (scene === 'over' && G.dummy?.cut && G.cutAt > .8) return begin();
   if (scene === 'play' || scene === 'over') render(performance.now(), dt);
 }
 
 // ---------- flow
-function begin() { clearFx(); G = newGame(); swords = [new Sword(), new Sword()]; pointer = null; G.time = 0; lives(); bossBar(); $('score').textContent = '0'; $('wave').textContent = ''; setHint(''); snd.music(false); last = performance.now(); go('play'); keepAwake(); }
+function begin() { document.body.dataset.cam = mode === 'touch' ? '' : '1'; hands = []; clearFx(); G = newGame(); swords = [new Sword(), new Sword()]; pointer = null; G.time = 0; lives(); bossBar(); $('score').textContent = '0'; $('wave').textContent = ''; setHint(''); snd.music(false); last = performance.now(); go('play'); keepAwake(); }
 async function keepAwake() { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
 let run = 0;
 async function start(m) {

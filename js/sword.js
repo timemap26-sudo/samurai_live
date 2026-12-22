@@ -17,7 +17,7 @@ export class Sword {
     const nx = -p.a[1], ny = p.a[0], d = p.e[0] * nx + p.e[1] * ny;
     if (Math.abs(d) > .22 || !this.pose) this.side = Math.sign(d) || 1;
     p.wide = Math.max(.5, Math.abs(d)); p.side = this.side;
-    const at = s => { const k = Math.min(1.7, Math.max(.6, F / (F + p.a[2] * s))); return [p.x + p.a[0] * s * k, p.y + p.a[1] * s * k, k]; };
+    const at = s => { const k = Math.min(1.7, Math.max(.8, F / (F + p.a[2] * s))); return [p.x + p.a[0] * s * k, p.y + p.a[1] * s * k, k]; };
     p.at = at; p.base = at(p.palm * .9); p.tip = at(p.palm * .9 + L);
     const q = this.pose, gap = now - this.seen, steps = [];
     if (q && gap < 420) {
@@ -46,6 +46,22 @@ export class Sword {
     if (!on) this.speed = 0;
     this.shine = Math.max(0, this.shine - dt * 1.6);
     while (this.trail.length && now - this.trail[0].t > 190) this.trail.shift();
+  }
+
+  /** Gloved fist on the hilt. Local x runs along the handle; the wrist sits behind the cutting edge. */
+  drawHand(c, pm, hw, st) {
+    c.scale(1, -this.pose.side); // +y is now toward the wrist
+    const lw = Math.max(3, pm * .06), a = -pm * .56, w = pm * .27, up = -hw * 1.75, dn = hw * 1.5;
+    c.lineWidth = lw; c.strokeStyle = INK;
+    // sleeve, cuff, palm
+    c.beginPath(); c.moveTo(-pm * .5, pm * 1.0); c.lineTo(pm * .46, pm * 1.0); c.quadraticCurveTo(pm * .62, pm * 1.6, pm * .86, pm * 2.05); c.quadraticCurveTo(0, pm * 2.4, -pm * .92, pm * 2.05); c.quadraticCurveTo(-pm * .64, pm * 1.6, -pm * .5, pm * 1.0); c.closePath(); c.fillStyle = st.wrap; c.fill(); c.stroke();
+    c.beginPath(); c.moveTo(-pm * .8, pm * 1.86); c.quadraticCurveTo(0, pm * 2.2, pm * .75, pm * 1.86); c.lineWidth = pm * .09; c.strokeStyle = st.ray; c.stroke();
+    c.lineWidth = lw; c.strokeStyle = INK; c.fillStyle = '#e9e1cf';
+    c.beginPath(); c.moveTo(-pm * .56, 0); c.lineTo(pm * .52, 0); c.quadraticCurveTo(pm * .58, pm * .7, pm * .44, pm * 1.12); c.lineTo(-pm * .46, pm * 1.12); c.quadraticCurveTo(-pm * .6, pm * .7, -pm * .56, 0); c.closePath(); c.fill(); c.stroke();
+    c.beginPath(); c.moveTo(-pm * .5, pm * .92); c.lineTo(pm * .48, pm * .92); c.lineWidth = pm * .1; c.strokeStyle = '#e23b22'; c.stroke();
+    c.lineWidth = lw; c.strokeStyle = INK;
+    for (let i = 0; i < 4; i++) { c.beginPath(); c.roundRect(a + i * w, up + (i === 0 || i === 3 ? pm * .05 : 0), w, dn - up, w * .48); c.fillStyle = i ? '#f6f2e8' : '#d8cfba'; c.fill(); c.stroke(); }
+    c.beginPath(); c.roundRect(-pm * .18, hw * .75, pm * .8, w * 1.05, w * .5); c.fillStyle = '#f6f2e8'; c.fill(); c.stroke();
   }
 
   drawTrail(c, st, now, fast) {
@@ -104,16 +120,7 @@ export class Sword {
     const tr = hw * 2.3, tx = Math.max(hw * .42, tr * Math.abs(p.a[2]) * .8);
     c.beginPath(); c.ellipse(x1, 0, tx, tr, 0, 0, 7); c.fillStyle = '#2a2636'; c.fill(); c.stroke();
     c.beginPath(); c.ellipse(x1, 0, tx * .72, tr * .8, 0, 0, 7); c.lineWidth = Math.max(2, hw * .18); c.strokeStyle = '#f0b429'; c.stroke();
+    this.drawHand(c, pm, hw, st);
     c.restore();
   }
-}
-
-/** Outline of the fingers, so the real hand can be painted back over the handle. */
-export function handHull(hand) {
-  const pts = hand.slice(1).map(q => [q[0], q[1]]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-  const run = arr => { const h = []; for (const q of arr) { while (h.length > 1 && cr(h[h.length - 2], h[h.length - 1], q) <= 0) h.pop(); h.push(q); } h.pop(); return h; };
-  const hull = [...run(pts), ...run([...pts].reverse())];
-  const cx = hull.reduce((s, q) => s + q[0], 0) / hull.length, cy = hull.reduce((s, q) => s + q[1], 0) / hull.length;
-  return hull.map(q => [cx + (q[0] - cx) * 1.14, cy + (q[1] - cy) * 1.14]);
 }
