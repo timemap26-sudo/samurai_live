@@ -45,7 +45,7 @@ export async function openCamera(facing) {
   if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('no camera api'), { name: 'NoApi' });
   stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } } });
   video.srcObject = stream; await video.play();
-  lastTime = -1; tile = 0; slots.length = 0; still.width = still.height = 2;
+  lastTime = -1; tile = 0; wide = 0; wait = 400; slots.length = 0; still.width = still.height = 2;
 }
 export function closeCamera() { stream?.getTracks().forEach(t => t.stop()); stream = null; video.srcObject = null; }
 export const live = () => !!stream && video.readyState >= 2;
@@ -64,14 +64,14 @@ class Euro {
 }
 const slots = []; let lastTime = -1, stamp = 0, fails = 0;
 const patch = document.createElement('canvas'); patch.width = patch.height = SIZE; const pctx = patch.getContext('2d', { willReadFrequently: true, alpha: false });
-const zoom = document.createElement('canvas'); zoom.width = zoom.height = 512; const zctx = zoom.getContext('2d', { alpha: false }); let tile = 0;
+const zoom = document.createElement('canvas'); zoom.width = zoom.height = 512; const zctx = zoom.getContext('2d', { alpha: false }); let tile = 0, wide = 0, wait = 400;
 export const hasStill = () => still.width > 2;
 const norm = v => { const d = Math.hypot(...v) || 1; return v.map(a => a / d); };
 
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 /**
- * Real stick in the fist? Needs several agreeing frames before it takes over. A fast swing blurs the
- * stick away, so the last angle between stick and knuckles carries the blade through the blur.
+ * Real stick in the fist? Needs several agreeing frames, and it must travel or turn with the hand:
+ * a door frame or shelf that happens to line up with the fist stays put. A fast swing blurs the stick away, so the last angle between stick and knuckles carries the blade through the blur.
  */
 function stickAngle(s, h, vw, vh, mirror) {
   const at = i => [h.raw[i].x * vw, h.raw[i].y * vh], g = [0, 0];
@@ -80,15 +80,22 @@ function stickAngle(s, h, vw, vh, mirror) {
   if (palm < 14) return null;
   const axis = Math.atan2(a[1] - b[1], a[0] - b[0]), R = palm * REACH;
   pctx.fillStyle = '#000'; pctx.fillRect(0, 0, SIZE, SIZE); pctx.drawImage(video, g[0] - R, g[1] - R, R * 2, R * 2, 0, 0, SIZE, SIZE);
-  const f = findStick(pctx.getImageData(0, 0, SIZE, SIZE).data, axis);
+  const f = findStick(pctx.getImageData(0, 0, SIZE, SIZE).data, axis, s.conf > .2 ? axis + s.rel : null);
   if (f) {
     const rel = wrap(f.ang - axis), agree = s.conf > 0 && Math.abs(wrap(rel - s.rel)) < .45;
     if (agree) { s.rel = wrap(s.rel + wrap(rel - s.rel) * .4); s.len += (f.len - s.len) * .2; s.conf = Math.min(1.6, s.conf + .2); }
-    else if (s.conf <= .2) { s.rel = rel; s.len = f.len; s.conf = .2; }
+    else if (s.conf <= .2) {
+      if (!s.from || Math.abs(wrap(rel - s.rel)) > .45) { s.moves = false; s.from = [g[0], g[1], f.ang]; } // same stick after a gap keeps its evidence
+      s.rel = rel; s.len = f.len; s.conf = .2;
+    }
     else s.conf -= .15;
+    if (agree && !s.moves) {
+      const [x, y, a0] = s.from, side = q => Math.abs((g[0] - x) * Math.sin(q) - (g[1] - y) * Math.cos(q));
+      s.moves = Math.min(side(f.ang), side(a0)) > palm || Math.abs(wrap(f.ang - a0)) > .22;
+    }
     s.found = agree ? f.ang : null;
   } else { s.conf = Math.max(0, s.conf - .06); s.found = null; }
-  s.held = s.conf >= (s.held ? .3 : .9);
+  s.held = s.held ? s.conf >= .3 : s.moves && s.conf >= .9;
   if (!s.held) return null;
   const ang = s.found ?? axis + s.rel;
   return { ang: mirror ? Math.PI - ang : ang, len: s.len * palm / vh, seen: s.found !== null };
@@ -116,7 +123,11 @@ export function detect(view) {
     return null;
   }
   const { scale, ox, oy, vw, vh, mirror, W, H } = view, out = [];
-  if (!res.landmarks.length) tile = (tile + 1) % (handsWanted > 1 ? 2 : 4);
+  if (!res.landmarks.length) tile = (tile + 1) % 4;
+  else if (!tile) { wide = now; if (res.landmarks.length > 1) wait = 400; }
+  else if (handsWanted > 1 && res.landmarks.length < 2) { // the other hand may be outside this crop: glance at the whole frame, less and less often
+    if (now - wide > wait) { tile = 0; wide = now; wait = Math.min(12000, wait * 2); }
+  }
   for (const crop of res.landmarks) {
     const lm = crop.map(q => ({ x: (cx + q.x * cw) / vw0, y: (cy + q.y * ch) / vh0, z: q.z * cw / vw0 }));
     const p = lm.map(q => [mirror ? W - (ox + q.x * vw * scale) : ox + q.x * vw * scale, oy + q.y * vh * scale, q.z * vw * scale]);
@@ -129,14 +140,15 @@ export function detect(view) {
     out.push({ grip, palm, axis, edge, raw: lm });
   }
   // keep each hand on its own filter slot
-  const used = new Set(), poses = [];
+  const used = new Set(), poses = [], pairs = [], mine = new Map();
+  for (const h of out) for (const c of slots) if (now - c.t < 500) { const d = Math.hypot(c.x - h.grip[0], c.y - h.grip[1]); if (d < Math.max(W, H) * .5) pairs.push([d, h, c]); }
+  for (const [, h, c] of pairs.sort((a, b) => a[0] - b[0])) if (!mine.has(h) && !used.has(c)) { mine.set(h, c); used.add(c); }
   for (const h of out) {
-    let s = null, best = Math.max(W, H) * .5;
-    for (const c of slots) if (!used.has(c) && now - c.t < 500) { const d = Math.hypot(c.x - h.grip[0], c.y - h.grip[1]); if (d < best) { best = d; s = c; } }
+    let s = mine.get(h);
     if (!s) {
       s = slots.find(c => !used.has(c) && now - c.t >= 500);
       if (!s) { if (slots.length >= 2) continue; s = { id: slots.length }; slots.push(s); }
-      Object.assign(s, { t: now - 33, g: [0, 0, 0].map(() => new Euro(2.2, .012)), a: [0, 0, 0].map(() => new Euro(1.6, 1.3)), e: [0, 0, 0].map(() => new Euro(1.2, .8)), k: new Euro(.8, .002), conf: 0, rel: 0, len: 0, held: false, found: null });
+      Object.assign(s, { t: now - 33, g: [0, 0, 0].map(() => new Euro(2.2, .012)), a: [0, 0, 0].map(() => new Euro(1.6, 1.3)), e: [0, 0, 0].map(() => new Euro(1.2, .8)), k: new Euro(.8, .002), conf: 0, rel: 0, len: 0, held: false, found: null, moves: false, from: null });
     }
     used.add(s);
     const dt = Math.min(.2, Math.max(.008, (now - s.t) / 1000));

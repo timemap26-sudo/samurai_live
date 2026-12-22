@@ -3,8 +3,8 @@
 export const SIZE = 176, REACH = 5.2; // patch pixels; patch half-width in palm lengths
 const CONE = 50 * Math.PI / 180;
 
-/** px: RGBA of a SIZE×SIZE patch centred on the grip. axis: knuckle direction (radians, little → index finger). */
-export function findStick(px, axis) {
+/** px: RGBA of a SIZE×SIZE patch centred on the grip. axis: knuckle direction (radians, little → index finger). expect: where it was last seen, if known. */
+export function findStick(px, axis, expect = null) {
   const N = SIZE, mid = N / 2, palm = N / 2 / REACH, r0 = palm * 1.0, r1 = mid - 3, need = palm * 2.3;
   const at = (x, y) => ((y | 0) * N + (x | 0)) * 4;
   const diff = (i, j) => Math.abs(px[i] - px[j]) + Math.abs(px[i + 1] - px[j + 1]) + Math.abs(px[i + 2] - px[j + 2]);
@@ -25,7 +25,7 @@ export function findStick(px, axis) {
     return { ang, off, half, len: last / palm, score: lastSum * step * (lastOk / lastN) };
   }
   let best = null;
-  const tryAt = (a, o, h, st, k) => { const t = trace(a, o, h, st); if (t) { t.score *= k; if (!best || t.score > best.score) best = t; } };
+  const tryAt = (a, o, h, st, k) => { const t = trace(a, o, h, st); if (t) { t.score *= k; if (expect !== null) { const d = Math.sin((a - expect) / 2) * 2; t.score *= 1 + .8 * Math.exp(-d * d / .03); } if (!best || t.score > best.score) best = t; } };
   for (const [flip, w] of [[0, 1], [Math.PI, .6]]) for (let d = -CONE; d <= CONE; d += .05) for (let o = -.4; o <= .41; o += .1) for (const h of [1.3, 2.6, 4.4])
     tryAt(axis + flip + d, o * palm, h, 2, w * (1 - .35 * Math.abs(d) / CONE));
   if (!best) return null;

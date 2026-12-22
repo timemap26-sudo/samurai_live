@@ -134,7 +134,7 @@ function step(dt, now) {
   G.time = (G.time || 0) + dt; G.t += dt; G.cutAt += dt; if (G.dummy) G.dummy.born += dt;
   G.hurt = Math.max(0, G.hurt - dt); G.comboT -= dt; if (G.comboT <= 0) G.combo = 0;
   if (G.phase === 'ready') {
-    if (G.seenHand || mode === 'touch') setHint(mode === 'touch' ? '用手指快速劃過草人' : hands.some(h => h.stick) ? '認出棍子了！揮下去，斬開草人' : '揮刀，斬開草人');
+    if (G.seenHand || mode === 'touch') setHint(mode === 'touch' ? '用手指快速劃過草人' : hands.filter(h => h.stick).length > 1 ? '兩支棍子，雙刀！揮下去，斬開草人' : hands.some(h => h.stick) ? '認出棍子了！揮下去，斬開草人' : '揮刀，斬開草人');
     else setHint(G.t < 9 ? (mode === 'rear' ? '把另一隻手伸到鏡頭前，握拳像拿著刀' : '面對鏡頭，舉起拳頭，或握一支棍子') : '還看不到手。離鏡頭約一公尺、開亮一點，或直接用手指劃');
     if (G.dummy.cut && G.cutAt > 1.1) { G.dummy = null; startWave(); }
   }
@@ -185,11 +185,33 @@ function camView() {
   const vw = cam.video.videoWidth || 1280, vh = cam.video.videoHeight || 720, scale = Math.max(W / vw, H / vh) * 1.2; // reach the screen edges without leaving the camera's view
   return view = { vw, vh, scale, ox: (W - vw * scale) / 2, oy: (H - vh * scale) / 2, mirror: mode === 'front', W, H };
 }
-let hands = [];
+let hands = [], mainHand = 0, twoUntil = 0;
+/** Both fists on one stick, one above the other: that is a single sword. */
+function sharedStick(a, b) {
+  const s = a.stick || b.stick; if (!s) return false;
+  const dx = a.x - b.x, dy = a.y - b.y, d = Math.hypot(dx, dy), off = (p, q) => Math.abs(Math.sin(p - q));
+  return d < (a.reach + b.reach) * 1.8 && off(Math.atan2(dy, dx), s.ang) < .4 && (!a.stick || !b.stick || off(a.stick.ang, b.stick.ang) < .35);
+}
+/** Which hands carry a sword: two when both hold sticks (or in two-sword mode), otherwise one. */
+function wield(poses, now) {
+  if (poses.length < 2) {
+    if (poses.length && now > twoUntil && now - swords[mainHand].seen > 400) mainHand = poses[0].id;
+    return now < twoUntil ? poses : poses.filter(p => p.id === mainHand);
+  }
+  const [a, b] = poses, shared = sharedStick(a, b);
+  if (shared) twoUntil = 0;
+  else if ((a.stick && b.stick) || (mode === 'front' && $('dual').checked)) twoUntil = now + 1200;
+  if (now < twoUntil) return poses;
+  const cur = a.id === mainHand ? a : b, alt = cur === a ? b : a, calm = swords[cur.id].speed < M * 1.2;
+  if ((alt.stick && !cur.stick) || (!cur.stick && calm && cur.y - alt.y > H * .25)) mainHand = alt.id;
+  return poses.filter(p => p.id === mainHand);
+}
 function readInput(now) {
   if (mode !== 'touch') {
-    const poses = cam.detect(camView());
-    if (poses && !pointer) {
+    const all = cam.detect(camView());
+    if (all && !pointer) {
+      for (const p of all) p.reach = p.palm;
+      const poses = wield(all, now);
       hands = poses;
       if (poses.length && G) { if (!G.seenHand) { G.seenHand = true; snd.play('draw'); } G.sinceHand = 0; }
       for (const p of poses) {
@@ -269,7 +291,7 @@ function frame(now) {
 }
 
 // ---------- flow
-function begin() { document.body.dataset.cam = mode === 'touch' ? '' : '1'; hands = []; clearFx(); G = newGame(); swords = [new Sword(), new Sword()]; pointer = null; G.time = 0; lives(); bossBar(); $('score').textContent = '0'; $('wave').textContent = ''; setHint(''); snd.music(false); last = performance.now(); go('play'); keepAwake(); }
+function begin() { document.body.dataset.cam = mode === 'touch' ? '' : '1'; hands = []; mainHand = twoUntil = 0; clearFx(); G = newGame(); swords = [new Sword(), new Sword()]; pointer = null; G.time = 0; lives(); bossBar(); $('score').textContent = '0'; $('wave').textContent = ''; setHint(''); snd.music(false); last = performance.now(); go('play'); keepAwake(); }
 async function keepAwake() { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
 let run = 0;
 async function start(m) {
@@ -279,7 +301,7 @@ async function start(m) {
   let step = 'camera';
   try {
     await cam.openCamera(m === 'front' ? 'user' : 'environment'); if (id !== run) return;
-    step = 'model'; await cam.setHands($('dual').checked && m === 'front' ? 2 : 1); await cam.load(show); if (id !== run) return;
+    step = 'model'; await cam.setHands(m === 'front' ? 2 : 1); await cam.load(show); if (id !== run) return;
     begin();
   } catch (e) { if (id !== run) return; console.error(e); cam.closeCamera(); fail(step, e); }
 }
@@ -304,6 +326,6 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) pause
 for (const [k, s] of Object.entries(STYLES)) { const l = document.createElement('label'); l.style.setProperty('--g', s.glow); l.innerHTML = `<input type="radio" name="blade" value="${k}" ${k === style ? 'checked' : ''}><i></i>${s.name}`; $('blades').append(l); }
 $('blades').onchange = e => { style = e.target.value; store.set('blade', style); };
 $('dual').checked = store.get('dual') === '1'; $('dual').onchange = e => store.set('dual', e.target.checked ? '1' : '0');
-if (DEBUG) window.__sl = { get G() { return G; }, swords, spawn, box, startWave, get hands() { return hands; }, get swordsNow() { return swords; } };
+if (DEBUG) window.__sl = { wield, get G() { return G; }, swords, spawn, box, startWave, get hands() { return hands; }, get swordsNow() { return swords; } };
 document.fonts?.load('40px Brush', '斬').catch(() => {});
 requestAnimationFrame(frame);
