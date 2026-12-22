@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>武士斬</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="description" content="用 iPad 鏡頭玩的武士刀遊戲：握拳就能拔刀，揮手斬開迎面而來的敵人。">
+<meta name="theme-color" content="#16224a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="武士斬">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="preload" href="fonts/brush.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body data-scene="menu">
+<canvas id="stage" aria-label="遊戲畫面"></canvas>
+
+<main id="menu" class="sheet">
+  <h1>武士斬</h1>
+  <p class="lead">對著鏡頭握拳，手裡就會出現一把武士刀。揮下去，把衝過來的敵人一刀兩斷。</p>
+  <div class="go">
+    <button id="front" class="big">拔刀開戰</button>
+    <button id="rear">第一人稱（後鏡頭）</button>
+    <button id="touch">不開鏡頭，用手指斬</button>
+  </div>
+  <fieldset id="blades"><legend>選刀</legend></fieldset>
+  <label class="check"><input type="checkbox" id="dual"><span>二刀流：兩隻手各拿一把</span></label>
+  <p class="small">請讓開四周的人和物品，空手玩，不要拿真刀或硬物。鏡頭畫面只在這台裝置上處理，不會上傳或錄影。</p>
+</main>
+
+<section id="loading" class="center" role="status">
+  <p class="brush">鍛刀中</p>
+  <div class="bar"><i id="fill"></i></div>
+  <p id="loadtext">準備鏡頭…</p>
+</section>
+
+<div id="hud">
+  <div id="lives" aria-label="剩餘生命"></div>
+  <div id="mid"><span id="wave" class="brush"></span><div id="boss"><i></i></div></div>
+  <div id="right"><b id="score">0</b><button id="pause" aria-label="暫停"><svg viewBox="0 0 24 24"><path d="M7 4h4v16H7zM13 4h4v16h-4z"/></svg></button></div>
+</div>
+<p id="hint" role="status"></p>
+
+<section id="paused" class="center">
+  <h2 class="brush">暫停</h2>
+  <button id="resume" class="big">繼續</button>
+  <button id="mute">聲音：開</button>
+  <button id="quit">回主選單</button>
+</section>
+
+<section id="over" class="center">
+  <h2 class="brush" id="rank"></h2>
+  <p id="best"></p>
+  <dl><div><dt>分數</dt><dd id="oScore"></dd></div><div><dt>斬殺</dt><dd id="oKills"></dd></div><div><dt>最高連擊</dt><dd id="oCombo"></dd></div></dl>
+  <p class="cue">斬開草人，再戰一場</p>
+  <button id="again" class="big">再戰</button>
+  <button id="home">回主選單</button>
+</section>
+
+<section id="error" class="center" role="alert">
+  <h2 id="errTitle"></h2>
+  <p id="errText"></p>
+  <button id="retry" class="big">再試一次</button>
+  <button id="errTouch">先用手指玩</button>
+  <button id="errHome">回主選單</button>
+</section>
+<noscript>這個遊戲需要開啟 JavaScript。</noscript>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
