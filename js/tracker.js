@@ -3,7 +3,7 @@ import { Detector } from './core.js';
 import { Motion } from './motion.js';
 const WASM_BYTES = 11153617, MODEL_BYTES = 7819105, Q = new URLSearchParams(location.search), only = Q.has('cpu') ? 'CPU' : Q.has('gpu') ? 'GPU' : null;
 let engine = null, stream, loading, busy = false, gen = 0, lastTime = -1, result = null, ms = 0, label = '';
-const motion = new Motion();
+export const motion = new Motion();
 export const video = document.createElement('video');
 video.playsInline = true; video.muted = true; video.setAttribute('playsinline', '');
 
@@ -67,11 +67,14 @@ export const live = () => !!stream && video.readyState >= 2 && video.videoWidth 
 export function nudge() { if (stream && video.paused) video.play().catch(() => {}); return !stream || stream.getVideoTracks()[0]?.readyState === 'live'; }
 export const info = () => `${label} ${ms.toFixed(0)}ms`;
 
-/** Call every display frame. → { hands, t } when the model has an answer, { blobs } when a camera frame is new. */
-export function poll(now, anchors) {
-  const out = { hands: null, t: 0, blobs: undefined };
+/**
+ * Call every display frame. zones: where the hands are, so they are not mistaken for background.
+ * → { hands, t }: the model's answer for the picture taken at t; { frame }: time of a new camera picture.
+ */
+export function poll(now, zones) {
+  const out = { hands: null, t: 0, frame: 0 };
   if (live() && video.currentTime !== lastTime) {
-    lastTime = video.currentTime; out.blobs = motion.update(video, video.videoWidth, video.videoHeight, anchors);
+    lastTime = video.currentTime; out.frame = now; motion.grab(video, video.videoWidth, video.videoHeight, now, zones);
     if (engine && !busy) { busy = true; engine.send(now).catch(() => { busy = false; }); }
   }
   if (result) { out.hands = result.hands; out.t = result.t; result = null; }
