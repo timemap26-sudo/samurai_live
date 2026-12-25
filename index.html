@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>武士斬</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<meta name="description" content="用 iPad 鏡頭玩的武士刀遊戲：握拳就能拔刀，揮手斬開迎面而來的敵人。">
+<meta name="description" content="用 iPad 鏡頭玩的武士無雙遊戲：握拳就能拔刀，揮手一刀掃倒整群敵人。">
 <meta name="theme-color" content="#16224a">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -18,18 +18,21 @@
 </head>
 <body data-scene="menu">
 <canvas id="stage" aria-label="遊戲畫面"></canvas>
+<canvas id="over2d" aria-hidden="true"></canvas>
+<div id="veil"></div>
 
 <main id="menu" class="sheet">
   <h1>武士斬</h1>
-  <p class="lead">對著鏡頭握拳，手裡就會出現一把武士刀。手上有棍子，棍子就是你的刀；兩手各拿一支，就是雙刀。</p>
+  <p class="lead">對著鏡頭握拳，你就是場上的武士。往哪邊揮，他就往哪邊斬。</p>
+  <fieldset id="stages"><legend>從哪裡開始</legend></fieldset>
   <div class="go">
     <button id="front" class="big">拔刀開戰</button>
-    <button id="rear">第一人稱（後鏡頭）</button>
-    <button id="touch">不開鏡頭，用手指斬</button>
+    <button id="rear">用後鏡頭玩</button>
+    <button id="touch">不開鏡頭，用手指玩</button>
   </div>
-  <fieldset id="blades"><legend>選刀</legend></fieldset>
+  <fieldset id="blades"><legend>刀光</legend></fieldset>
   <label class="check"><input type="checkbox" id="dual"><span>空手也用雙刀</span></label>
-  <p class="small">空手或拿一支輕的棍子都可以，例如紙捲、泡棉棒。棍子要握緊，離人、家具和 iPad 遠一點，不要拿真刀或尖的東西。鏡頭畫面只在這台裝置上處理，不會上傳或錄影。</p>
+  <p class="small">空手或拿一支輕的棍子都可以，例如紙捲、泡棉棒；兩手各拿一支就是雙刀。棍子要握緊，離人、家具和 iPad 遠一點，不要拿真刀或尖的東西。鏡頭畫面只在這台裝置上處理，不會上傳或錄影。</p>
 </main>
 
 <section id="loading" class="center" role="status">
@@ -39,10 +42,15 @@
 </section>
 
 <div id="hud">
-  <div id="lives" aria-label="剩餘生命"></div>
-  <div id="mid"><span id="wave" class="brush"></span><div id="boss"><i></i></div></div>
-  <div id="right"><b id="score">0</b><button id="pause" aria-label="暫停"><svg viewBox="0 0 24 24"><path d="M7 4h4v16H7zM13 4h4v16h-4z"/></svg></button></div>
+  <div id="me">
+    <div id="hp" role="meter" aria-label="體力"><u></u><i></i></div>
+    <div id="rage" role="meter" aria-label="無雙"><i></i></div>
+  </div>
+  <div id="mid"><div id="boss"><span class="brush"></span><div><i></i></div></div></div>
+  <div id="right"><p id="ko"><b>0</b><span class="brush">人斬</span></p><button id="pause" aria-label="暫停"><svg viewBox="0 0 24 24"><path d="M7 4h4v16H7zM13 4h4v16h-4z"/></svg></button></div>
 </div>
+<div id="card" aria-live="polite"><p class="brush"></p><h2 class="brush"></h2></div>
+<button id="musou" aria-label="發動無雙"><span class="brush">無雙</span></button>
 <p id="hint" role="status"></p>
 
 <section id="paused" class="center">
@@ -56,7 +64,7 @@
   <h2 class="brush" id="rank"></h2>
   <p id="best"></p>
   <dl><div><dt>分數</dt><dd id="oScore"></dd></div><div><dt>斬殺</dt><dd id="oKills"></dd></div><div><dt>最高連擊</dt><dd id="oCombo"></dd></div></dl>
-  <p class="cue">斬開草人，再戰一場</p>
+  <p class="cue">再揮一刀，就從這一幕重來</p>
   <button id="again" class="big">再戰</button>
   <button id="home">回主選單</button>
 </section>

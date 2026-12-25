@@ -1,367 +1,232 @@
-import { drawFighter, drawDummy, drawPoster, shuriken, INK } from './art.js';
-import { Sword, STYLES } from './sword.js';
-import { drawScene, mount, SCENES } from './scene.js';
-import { Blade } from './blade.js';
+// Puts it together: camera, fingers and keys in; cuts out; screens and the heads-up display.
+import { WebGLRenderer, PerspectiveCamera, ColorManagement, LinearSRGBColorSpace, Vector3 } from '../vendor/three/three.min.js';
+import { tiles } from './paint.js';
+import { U } from './toon.js';
+import { STAGES } from './stage.js';
+import { Battle } from './battle.js';
+import { Hand } from './swing.js';
 import * as cam from './tracker.js';
 import * as snd from './audio.js';
-import { fx, tick as fxTick, clearFx, ink, sparks, flash, word, smoke, slice, drawSmoke, drawPetals, drawHalves, drawTop } from './fx.js';
 
-const $ = id => document.getElementById(id), cv = $('stage'), c = cv.getContext('2d', { alpha: false });
-const R = Math.random, clamp = (v, a, b) => Math.min(b, Math.max(a, v)), lerp = (a, b, t) => a + (b - a) * t;
+const $ = id => document.getElementById(id), cv = $('stage'), top2d = $('over2d'), c = top2d.getContext('2d');
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v)), lerp = (a, b, t) => a + (b - a) * t, INK = '#15121d';
 const store = { get: (k, d) => { try { return localStorage.getItem('sl.' + k) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem('sl.' + k, v); } catch {} } };
 const DEBUG = new URLSearchParams(location.search).has('debug');
+const STYLES = { ao: { name: '蒼月', glow: [120, 200, 255] }, guren: { name: '紅蓮', glow: [255, 96, 64] }, kin: { name: '金獅子', glow: [255, 205, 84] } };
 
-let W = 0, H = 0, M = 0, D = 1, pipRight = store.get('pip') === 'r', scene = 'menu', mode = 'touch', style = STYLES[store.get('blade', 'ao')] ? store.get('blade', 'ao') : 'ao', wake, posterAt = 0;
-let swords = [new Sword(), new Sword()], blades = [new Blade(0), new Blade(1)], pointer = null, view = null, fps = 60;
-let G; // current game
+let W = 0, H = 0, M = 0, D = 1, scene = 'menu', mode = 'touch', style = STYLES[store.get('blade', 'ao')] ? store.get('blade', 'ao') : 'ao', from = clamp(+store.get('stage', 0) || 0, 0, STAGES.length - 1), pipRight = store.get('pip') === 'r', wake = null;
+let phase = '', since = 0, ready = 0, moving = false, seenHand = false, lost = 0, ouch = 0, words = [];
 
+// ---------- picture
+ColorManagement.enabled = false;
+let gl; try { gl = new WebGLRenderer({ canvas: cv, antialias: true, stencil: true, powerPreference: 'high-performance' }); } catch (e) { console.error(e); }
+const eye = new PerspectiveCamera(48, 1, .12, 420), V = new Vector3(); let B, scale = 1, slowFor = 0, fastFor = 0, fps = 60, before = 0, capped = false;
 function resize() {
-  W = innerWidth; H = innerHeight; M = Math.min(W, H);
-  const d = D = Math.min(devicePixelRatio || 1, 1.5); cv.width = Math.round(W * d); cv.height = Math.round(H * d); c.setTransform(d, 0, 0, d, 0, 0);
-  posterAt = 0;
+  W = innerWidth; H = innerHeight; M = Math.min(W, H); D = Math.min(devicePixelRatio || 1, 1.5); top2d.width = Math.round(W * D); top2d.height = Math.round(H * D); c.setTransform(D, 0, 0, D, 0, 0);
+  if (!gl) return; gl.setPixelRatio(Math.min(devicePixelRatio || 1, 2) * scale); gl.setSize(W, H, false); eye.aspect = W / H; eye.updateProjectionMatrix(); if (B) B.aspect = W / H;
 }
-addEventListener('resize', resize); resize();
-const go = s => { scene = s; document.body.dataset.scene = s; posterAt = 0; };
+/** Keep it smooth: give up sharpness first, then some of the crowd. */
+function adapt(ms, dt) {
+  fps += (1000 / Math.max(1, ms) - fps) * .05; if (scene !== 'play' || document.hidden || capped) return; if (fps < 46) { slowFor += dt; fastFor = 0; } else { slowFor = 0; fastFor += dt; }
+  if (slowFor > 1.6) { slowFor = 0; if (before && fps > 28 && fps < 31.5 && Math.abs(fps - before) < 1.5) { capped = true; scale = 1; B.cap = 34; resize(); return; } before = fps; // low power mode holds the screen at 30: nothing to gain by drawing less
+    if (scale > .55) { scale = Math.max(.5, scale - .17); resize(); } else if (B.cap > 16) B.cap -= 5; }
+  else if (fastFor > 25 && fps > 57 && scale < .95) { fastFor = 0; scale = Math.min(1, scale + .12); resize(); }
+}
 
-// ---------- game
-const newGame = () => ({ phase: 'ready', t: 0, wave: 0, foes: [], stars: [], left: 0, spawnIn: 0, lives: 5, score: 0, kills: 0, combo: 0, comboT: 0, maxCombo: 0, slow: 0, stop: 0, shake: 0, hurt: 0, seenHand: false, sinceHand: 0, dummy: { x: .5, born: 0, cut: false }, cutAt: 0, swing: 0, swingN: 0 });
-const FOES = {
-  ninja: { hp: 1, time: 3.1, pts: 100, size: .94 }, ronin: { hp: 1, time: 3.9, pts: 120, size: 1 },
-  samurai: { hp: 2, time: 4.6, pts: 250, size: 1.04 }, shogun: { hp: 6, time: 5, pts: 1500, size: 1.08 },
+// ---------- heads-up display
+const bar = (el, k) => { el.style.transform = `scaleX(${clamp(k, 0, 1)})`; };
+let wasFull = false;
+const ui = {
+  word(text, on, o = {}) { if (o.at) words = words.filter(w => w.at !== o.at); words.push({ text, on: on ? [on.x, 2.5 * on.s, on.z] : null, at: o.at, size: o.size || .1, col: o.col || '#fff', t: 0, l: o.l || .8 }); if (words.length > 8) words.shift(); },
+  title(big, place, n) { const [p, h] = $('card').children; p.textContent = `第${kanji(n)}幕・${place}`; h.textContent = big; $('card').classList.remove('on'); void $('card').offsetWidth; $('card').classList.add('on'); },
+  hud() {
+    const h = B.hero, k = h.hp / h.max, full = B.rage >= 1; bar($('hp').children[0], k); bar($('hp').children[1], k); $('hp').classList.toggle('low', k < .3); $('ko').firstChild.textContent = B.ko; if (h.musou <= 0) bar($('rage').firstChild, B.rage); $('rage').classList.toggle('full', full); $('musou').classList.toggle('full', full);
+    if (full && !wasFull) snd.play('full'); wasFull = full; if (B.boss) bar($('boss').querySelector('i'), B.boss.hp / B.boss.max);
+  },
+  heal() { ui.hud(); }, ouch(d) { ouch = Math.min(1, .45 + d * .05); navigator.vibrate?.(60); }, vibrate() { navigator.vibrate?.(12); },
+  boss(f) { $('boss').classList.toggle('on', !!f); if (f) { $('boss').firstChild.textContent = B.stage.info.bossName; bar($('boss').querySelector('i'), f.hp / f.max); } },
+  next() { curtain(() => { const h = B.hero; h.hp = Math.min(h.max, h.hp + 40); let i = B.index + 1; if (i >= STAGES.length) { i = 0; B.round++; } B.load(i, 1); B.parade(); B.begin(); ui.hud(); }); },
+  over: finish,
 };
 const NUM = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
 const kanji = n => n <= 10 ? NUM[n] : n < 20 ? '十' + NUM[n - 10] : n < 100 ? NUM[n / 10 | 0] + '十' + NUM[n % 10] : String(n);
-
-function startWave() {
-  G.wave++; G.phase = 'wave'; G.t = 0; const boss = G.wave % 3 === 0;
-  G.queue = []; const n = boss ? 2 + (G.wave / 3 | 0) : 4 + G.wave * 2;
-  for (let i = 0; i < n; i++) { const r = R(); G.queue.push(G.wave >= 2 && r < Math.min(.36, .1 + G.wave * .05) ? 'samurai' : r < .68 ? 'ninja' : 'ronin'); }
-  if (boss) G.queue.push('shogun');
-  G.spawnIn = 1.9; $('wave').textContent = boss ? '將軍' : `第${kanji(G.wave)}波`;
-  word(boss ? '將軍現身' : `第${kanji(G.wave)}波`, W / 2, H * .42, M * .17, boss ? '#ff6a4d' : '#fff', 1.7);
-  snd.play('drum'); snd.music(true, Math.min(134, 88 + G.wave * 6)); setHint('');
-}
-
-function spawn(type) {
-  const T = FOES[type]; let x = .5, best = -1;
-  for (let i = 0; i < 8; i++) { const q = .14 + R() * .72, d = Math.min(1, ...G.foes.map(f => Math.abs(f.x - q))); if (d > best) { best = d; x = q; } }
-  if (type === 'shogun') x = .5;
-  const sp = Math.min(1.7, 1 + G.wave * .06), f = { type, x, p: 0, hp: T.hp, max: T.hp, st: 'come', t: 0, t0: 0, time: T.time / sp * (.9 + R() * .25), wind: Math.max(.6, 1.15 - G.wave * .05), born: G.t, cool: 0, hit: 0, ph: R() * 6, back: 0, thrower: type === 'ninja' && R() < .3 + G.wave * .04, threw: false };
-  G.foes.push(f); const b = box(f); smoke(b.x, b.y, b.h * .16);
-}
-
-/** Screen geometry of a foe: feet, height, body capsule. */
-function box(f) {
-  const e = f.p * f.p * .35 + f.p * .65, near = Math.min(H * .86, W * 1.02) * FOES[f.type].size;
-  const h = lerp(near * .34, near, e), y = lerp(H * .66, H * (f.type === 'shogun' ? 1.13 : H > W ? .92 : .96), e), sw = Math.sin(f.t0 * 1.3 + f.ph) * .02 * W * (f.st === 'come' ? 1 : .2);
-  return { x: (.5 + (clamp(f.x, .08, .92) - .5) * lerp(.8, 1, e)) * W + sw, y, h, s: h / 660, r: h * .125, top: y - h * .9, bot: y - h * .34 };
-}
-const dummyBox = () => { const h = Math.min(H * .78, W * .9), port = H > W; let x = .5 * W, y = H * .98;
-  if (scene === 'over') { x = port ? W * .5 : W * .77; y = port ? H * .46 : H * .97; } const k = scene === 'over' && port ? Math.min(h, H * .4) : h; return { x, y, h: k, s: k / 690, r: k * .13, top: y - k * .92, bot: y - k * .25 }; };
-
-function pose(f) {
-  const T = f.t0 * (f.type === 'ninja' ? 8 : 5.5) + f.ph, step = f.st === 'come' ? Math.sin(T) : 0;
-  const rest = { hx: 36, hy: -335, ang: -2.2 }, up = { hx: 24, hy: -650, ang: -1.1 }, down = { hx: 6, hy: -300, ang: 1.95 };
-  let a = rest, k = 0, b = rest, len = f.type === 'shogun' ? 400 : 330, l2 = len;
-  if (f.st === 'wind') { b = up; k = clamp(f.t / (f.wind * .45), 0, 1); }
-  if (f.st === 'strike') { a = up; b = down; k = clamp(f.t / .12, 0, 1); l2 = len * 1.5; }
-  if (f.st === 'rest') { a = down; k = clamp((f.t - .25) / .5, 0, 1); len = lerp(len * 1.5, len, k); l2 = len; }
-  k = k * k * (3 - 2 * k);
-  // blade swings over the top, not through the body
-  return { hx: lerp(a.hx, b.hx, k), hy: lerp(a.hy, b.hy, k), ang: lerp(a.ang, b.ang, k), len: lerp(len, l2, k), step, lean: f.back > 0 ? Math.sin(f.back * 9) * .12 : 0,
-    glint: f.st === 'wind' ? clamp(Math.sin(f.t * 16), 0, 1) : 0, star: f.thrower && !f.threw && f.st === 'come' ? clamp((f.p - .3) / .2, 0, 1) : null };
-}
-const paintFoe = f => { const p = pose(f), t = f.t0; return k => drawFighter(k, f.type, p, t); };
-
-function hurt(x, y) {
-  if (G.hurt > .9) return;
-  G.lives--; G.combo = 0; G.hurt = 1.4; G.shake = 26; snd.play('hurt'); lives(); flash(x, y, .9 + R(), M * .9, '#e23b22');
-  if (G.lives <= 0) { G.phase = 'dead'; G.t = 0; G.slow = 1; word('敗北', W / 2, H * .42, M * .24, '#ff6a4d', 2); snd.music(false); snd.play('over'); }
-}
-function gain(n, x, y) { const m = 1 + Math.min(4, G.combo / 5 | 0); G.score += n * m; $('score').textContent = G.score; word(`${n * m}`, x, y, M * .055, '#ffdf6b', .7); }
-function comboUp() { G.combo++; G.comboT = 3.4; G.maxCombo = Math.max(G.maxCombo, G.combo); }
-
-// ---------- blade contact
-function segHit(b, tip, f) { // closest approach between the blade and a body's centre line
-  let best = 1e9, bu = 0, by = 0;
-  for (let i = 0; i <= 10; i++) { const u = i / 10, x = lerp(b[0], tip[0], u), y = lerp(b[1], tip[1], u), cy = clamp(y, f.top, f.bot), d = Math.hypot(x - f.x, y - cy); if (d < best) { best = d; bu = u; by = y; } }
-  return { d: best, u: bu, x: lerp(b[0], tip[0], bu), y: by };
-}
-/** The cut follows the blade's motion, pulled in so both halves stay readable. */
-function cutLine(h, v, b) {
-  const l = Math.hypot(...v) || 1, u = [v[0] / l, v[1] / l], cy = clamp(h.y, lerp(b.top, b.bot, .2), b.bot), n = [-u[1], u[0]];
-  const off = (h.x - b.x) * n[0] + (h.y - cy) * n[1], o = clamp(off, -b.r * .5, b.r * .5);
-  return { x: b.x + n[0] * o, y: cy + n[1] * o, ux: u[0], uy: u[1] };
-}
-
-function cutDummy(k) {
-  const b = dummyBox(), t = G.time; G.dummy.cut = true; G.cutAt = 0;
-  slice(q => drawDummy(q, t), b.x, b.y, b.s, k.x, k.y, k.ux, k.uy, 1, ['#8f5f1d', '#dba845', '#ffe9b0']); ink(k.x, k.y, k.ux, k.uy, 34, 14, ['#f0c765', '#dba845', '#e23b22']);
-  flash(k.x, k.y, Math.atan2(k.uy, k.ux), M * .7); snd.play('cut'); G.shake = 10; word('斬！', b.x, b.top - 10, M * .16);
-}
-/** Everything a blade can cut right now. */
-const targets = () => [...(G.dummy && !G.dummy.cut && G.dummy.born > .6 ? [{ b: dummyBox(), hit: k => cutDummy(k) }] : []),
-  ...G.foes.filter(f => f.hp > 0 && f.p >= .2).map(f => ({ f, b: box(f), hit: (k, sw) => strikeFoe(f, box(f), k, sw) }))];
-/** w: a recognised camera swing { u, hit, n }; without it (touch) the blade's own speed and direction decide. */
-function sweep(sw, steps, now, w) {
-  if (!steps.length) return;
-  const need = M * 1.5;
-  if (!w && mode === 'touch' || pointer) {
-    if (sw.speed > M * 3.2 && now - sw.swishAt > 260) { sw.swishAt = now; snd.play('swish', clamp(sw.speed / (M * 9), .4, 1)); }
-    if (sw.speed < need) sw.swinging = false; else if (!sw.swinging) { sw.swinging = true; G.swingN = 0; }
-  }
-  for (const st of steps) {
-    for (const s of G.stars) if (!s.dead && s.p > .5) {
-      const h = segHit(st.b, st.tip, { x: s.sx, top: s.sy, bot: s.sy });
-      if (h.d < s.sr * 1.25 + (w ? M * .08 : 14)) { s.dead = true; sparks(s.sx, s.sy); snd.play('clang'); sw.shine = 1; comboUp(); gain(80, s.sx, s.sy - 40); word('彈返', s.sx, s.sy - M * .11, M * .1, '#fff'); G.shake = 8; }
-    }
-    if (w && now - w.t0 < 25) continue; // by then the direction has settled
-    if (w) { for (const q of targets()) { const h = segHit(st.b, st.tip, q.b); if (h.d < q.b.r + M * .07 && !w.hit.has(q.f || 'dummy')) land(q, h, w, sw); } continue; }
-    if (mode !== 'touch' && !pointer || sw.speed < need) continue;
-    for (const q of targets()) {
-      if (q.f?.cool > 0) continue; const h = segHit(st.b, st.tip, q.b); if (h.d > q.b.r) continue;
-      const v = [lerp(st.vb[0], st.vt[0], h.u), lerp(st.vb[1], st.vt[1], h.u)]; if (Math.hypot(...v) < M * .9) continue;
-      q.hit(cutLine(h, v, q.b), sw);
-    }
-  }
-}
-function land(q, h, w, sw) { w.hit.add(q.f || 'dummy'); w.n++; q.hit(cutLine(h, w.u, q.b), sw); }
-/** A swing that passes just short still counts: nobody can judge depth against a mirror. */
-function assist(w, sw, x, y) {
-  let best = null; for (const q of targets()) { const cy = clamp(y, q.b.top, q.b.bot), d = Math.hypot(q.b.x - x, cy - y) - q.b.r; if (d < M * .78 && (!best || d < best.d)) best = { q, d, cy }; }
-  if (best) land(best.q, { x: best.q.b.x, y: best.cy }, w, sw);
-}
-function strikeFoe(f, b, k, sw) {
-  f.hp--; f.cool = .32; comboUp(); sw.shine = 1; const a = Math.atan2(k.uy, k.ux);
-  if (f.hp > 0) { sparks(k.x, k.y, 26); snd.play('clang'); snd.play('cut'); flash(k.x, k.y, a, b.h * .55); f.back = .5; f.st = 'come'; f.t = 0; f.p = Math.max(.3, f.p - (f.type === 'shogun' ? .2 : .26)); f.hit = 1; G.stop = .05; G.shake = 9; gain(50, k.x, b.top); if (f.type === 'samurai') word('破甲', b.x, b.top - 20, M * .1); bossBar(); return; }
-  slice(paintFoe(f), b.x, b.y, b.s, k.x, k.y, k.ux, k.uy, 1.2);
-  ink(k.x, k.y, k.ux, k.uy, 40, 22 * b.s + 5); flash(k.x, k.y, a, b.h * .85); snd.play('cut');
-  G.kills++; G.swingN++; G.stop = .06; G.shake = f.type === 'shogun' ? 28 : 13; gain(FOES[f.type].pts, b.x, b.top - 10);
-  if (f.type === 'shogun') { word('完勝', W / 2, H * .4, M * .26, '#ffdf6b', 1.8); G.slow = .9; bossBar(); }
-  else if (G.swingN >= 2) { word(G.swingN === 2 ? '雙斬' : '無雙', W / 2, H * .3, M * .2, '#ffdf6b', 1.1); gain(200, W / 2, H * .3 + M * .14); }
-  else word('斬', b.x + (R() - .5) * 60, lerp(b.top, b.bot, .3), M * .15, '#fff', .6);
-}
-
-// ---------- step
-function step(dt, now) {
-  G.time = (G.time || 0) + dt; G.t += dt; G.cutAt += dt; if (G.dummy) G.dummy.born += dt;
-  G.hurt = Math.max(0, G.hurt - dt); G.comboT -= dt; if (G.comboT <= 0) G.combo = 0;
-  if (G.phase === 'ready') {
-    if (G.seenHand || mode === 'touch') setHint(mode === 'touch' ? '用手指快速劃過草人' : hands.filter(h => h.stick).length > 1 ? '兩支棍子，雙刀！揮下去，斬開草人' : hands.some(h => h.stick) ? '認出棍子了！揮下去，斬開草人' : '揮刀，斬開草人');
-    else setHint(G.t < 9 ? (mode === 'rear' ? '把另一隻手伸到鏡頭前，握拳像拿著刀' : '面對鏡頭，舉起拳頭，或握一支棍子') : '還看不到手。離鏡頭約一公尺、開亮一點，或直接用手指劃');
-    if (G.dummy.cut && G.cutAt > 1.1) { G.dummy = null; startWave(); }
-  }
-  if (G.phase === 'wave') {
-    G.spawnIn -= dt; const cap = Math.min(4, 2 + (G.wave / 2 | 0));
-    if (G.queue.length && G.spawnIn <= 0 && G.foes.length < cap) { const n = G.queue[0]; if (n !== 'shogun' || !G.foes.length) { G.queue.shift(); spawn(n); bossBar(); G.spawnIn = Math.max(.45, 1.7 - G.wave * .12) * (.7 + R() * .6); } }
-    if (!G.queue.length && !G.foes.length && !G.stars.length) { G.phase = 'clear'; G.t = 0; if (G.lives < 5 && G.wave % 3 === 0) { G.lives++; lives(); } }
-  }
-  if (G.phase === 'clear' && G.t > 1.5) startWave();
-  if (G.phase === 'dead' && G.t > 1.4) return finish();
-  for (const f of G.foes) {
-    f.t += dt; f.t0 = (f.t0 || 0) + dt; f.cool -= dt; f.back = Math.max(0, f.back - dt); f.hit = Math.max(0, f.hit - dt * 5);
-    if (G.phase === 'dead') continue;
-    if (f.st === 'come') {
-      if (f.back <= 0) f.p += dt / f.time;
-      if (f.thrower && !f.threw && f.p > .52) { f.threw = true; const b = box(f); G.stars.push({ x: b.x - b.h * .2, y: b.y - b.h * .88, tx: W * (.3 + R() * .4), ty: H * (.35 + R() * .3), p: 0, t: 0, r0: b.h * .05 }); snd.play('throw'); }
-      if (f.p >= 1) { f.p = 1; f.st = 'wind'; f.t = 0; snd.play('warn'); }
-    } else if (f.st === 'wind' && f.t > f.wind) { f.st = 'strike'; f.t = 0; f.done = false; }
-    else if (f.st === 'strike') {
-      if (!f.done && f.t > .1) {
-        f.done = true; const b = box(f), now2 = performance.now();
-        const guard = swords.find(s => s.active(now2) && segHit(s.pose.base, s.pose.tip, b).d < b.r * 1.35);
-        if (guard) { const x = b.x, y = lerp(b.top, b.bot, .45); sparks(x, y, 34); snd.play('clang'); guard.shine = 1; word('彈返', x, y - M * .1, M * .13); f.back = .7; f.st = 'come'; f.p = .62; f.t = 0; G.shake = 14; comboUp(); gain(80, x, y); continue; }
-        hurt(b.x, lerp(b.top, b.bot, .3));
-      }
-      if (f.t > .2) { f.st = 'rest'; f.t = 0; }
-    } else if (f.st === 'rest' && f.t > 1) { f.st = 'wind'; f.t = 0; snd.play('warn'); }
-  }
-  G.foes = G.foes.filter(f => f.hp > 0);
-  for (const s of G.stars) { s.t += dt; s.p += dt / 1.25; const e = s.p ** 1.7; s.sx = lerp(s.x, s.tx, e); s.sy = lerp(s.y, s.ty, e) - Math.sin(s.p * 3.14) * H * .06; s.sr = lerp(s.r0, M * .13, e); if (!s.dead && s.p >= 1) { s.dead = true; if (G.phase !== 'dead') hurt(s.sx, s.sy); } }
-  G.stars = G.stars.filter(s => !s.dead);
-}
-function finish() {
-  const best = +store.get('best', 0), rec = G.score > best; if (rec) store.set('best', G.score);
-  $('rank').textContent = G.wave >= 10 ? '劍聖' : G.wave >= 7 ? '劍豪' : G.wave >= 4 ? '武士' : G.wave >= 2 ? '浪人' : '足輕';
-  $('best').textContent = rec ? '新紀錄！' : `最高紀錄 ${best}`;
-  $('oScore').textContent = G.score; $('oKills').textContent = G.kills; $('oCombo').textContent = G.maxCombo;
-  G.foes = []; G.stars = []; G.phase = 'over'; G.dummy = { born: -1, cut: false }; bossBar(); go('over');
-}
-
-// ---------- HUD
-const lives = () => { $('lives').innerHTML = [0, 1, 2, 3, 4].map(i => `<i class="${i < G.lives ? '' : 'off'}"></i>`).join(''); };
-const bossBar = () => { const b = G.foes.find(f => f.type === 'shogun' && f.hp > 0); $('boss').classList.toggle('on', !!b); if (b) $('boss').firstChild.style.transform = `scaleX(${b.hp / b.max})`; };
 let hintNow = ''; const setHint = t => { if (t !== hintNow) { hintNow = t; $('hint').textContent = t; $('hint').classList.toggle('on', !!t); } };
+let drop = 0; function curtain(fn) { const id = ++drop; $('veil').classList.add('on'); setTimeout(() => { if (id !== drop) return; fn(); last = performance.now(); setTimeout(() => $('veil').classList.remove('on'), 60); }, 370); }
+const go = s => { scene = s; document.body.dataset.scene = s; };
 
-// ---------- input
-function camView() {
-  const vw = cam.video.videoWidth || 1280, vh = cam.video.videoHeight || 720, scale = Math.max(W / vw, H / vh) * 1.2; // reach the screen edges without leaving the camera's view
-  return view = { vw, vh, scale, ox: (W - vw * scale) / 2, oy: (H - vh * scale) / 2, mirror: mode === 'front', W, H };
+/** Every cut, whatever it came from. src.u: [right, up], may still sharpen for a moment. */
+function slash(src, hand) {
+  lost = 0; if (scene === 'over') { if (since > 1.1) begin(); return; } if (scene !== 'play') return;
+  if (B.stroke(src, hand) && B.phase === 'ready' && !ready) { ready = .55; setHint(''); }
 }
-let hands = [], mainHand = 0, twoUntil = 0;
+
+// ---------- camera
+const hands = [new Hand(0), new Hand(1)]; let main = 0, twoUntil = 0, shown = [], raised = 0, still = 0, live = {};
 /** Both fists on one stick, one above the other: that is a single sword. */
 function sharedStick(a, b) {
-  const s = a.stick || b.stick; if (!s) return false;
-  const dx = a.x - b.x, dy = a.y - b.y, d = Math.hypot(dx, dy), off = (p, q) => Math.abs(Math.sin(p - q));
-  return d < (a.reach + b.reach) * 1.8 && off(Math.atan2(dy, dx), s.ang) < .4 && (!a.stick || !b.stick || off(a.stick.ang, b.stick.ang) < .35);
+  const s = a.stick || b.stick; if (!s) return false; const dx = a.pos.x - b.pos.x, dy = a.pos.y - b.pos.y, off = (p, q) => Math.abs(Math.sin(p - q));
+  return Math.hypot(dx, dy) < (a.palm + b.palm) * 1.8 && off(Math.atan2(dy, dx), s.ang) < .4 && (!a.stick || !b.stick || off(a.stick.ang, b.stick.ang) < .35);
 }
 /** Which hands carry a sword: two when both hold sticks (or in two-sword mode), otherwise one. */
 function wield(seen, now) {
-  if (seen.length < 2) {
-    if (seen.length && now > twoUntil && now - blades[mainHand].t > 400) mainHand = seen[0].id;
-    return now < twoUntil ? seen : seen.filter(p => p.id === mainHand);
-  }
-  const [a, b] = seen;
-  if (sharedStick(a, b)) twoUntil = 0;
-  else if ((a.stick && b.stick) || (mode === 'front' && $('dual').checked)) twoUntil = now + 1200;
-  if (now < twoUntil) return seen;
-  const cur = blades[mainHand], alt = blades[1 - mainHand]; if (alt.stick && !cur.stick) mainHand = alt.id;
-  return seen.filter(p => p.id === mainHand);
+  if (seen.length < 2) { if (seen.length && now > twoUntil && now - hands[main].seen > 400) main = seen[0].id; return now < twoUntil ? seen : seen.filter(h => h.id === main); }
+  const [a, b] = seen; if (sharedStick(a, b)) twoUntil = 0; else if ((a.stick && b.stick) || (mode === 'front' && $('dual').checked)) twoUntil = now + 1200;
+  if (now < twoUntil) return seen; const cur = hands[main], alt = hands[1 - main]; if (alt.stick && !cur.stick) main = alt.id; return seen.filter(h => h.id === main);
 }
-/** Start a cut, passing on whichever side of the hand has something to hit. */
-function strike(bl, u, now) {
-  if (!bl.shown) return;
-  const ua = Math.atan2(u[1], u[0]), cost = side => {
-    const m = ua - side * Math.PI / 2, x = bl.shown.x + u[0] * M * .13 + Math.cos(m) * M * .4, y = bl.shown.y + u[1] * M * .13 + Math.sin(m) * M * .4;
-    return Math.min(M * 1.2, ...targets().map(q => Math.hypot(q.b.x - x, clamp(y, q.b.top, q.b.bot) - y))) + Math.abs(Math.atan2(Math.sin(m - bl.shown.ang), Math.cos(m - bl.shown.ang))) * M * .06;
-  };
-  bl.cut(u, now, cost(1) <= cost(-1) ? 1 : -1); G.swingN = 0; G.sinceHand = 0; snd.play('swish', 1);
-}
+const flip = () => mode === 'front' ? -1 : 1;
+/** Turns a stroke seen by the camera into one seen by the player. */
+const facing = s => { const m = flip(); return { get u() { return [s.u[0] * m, -s.u[1]]; } }; };
 function readCamera(now, dt) {
-  const two = now < twoUntil && blades.every(b => now - b.t < 700 && b.raw), v = camView();
-  const r = cam.poll(now, two ? blades.map(b => b.raw[9]) : [null]), playing = scene === 'play' || scene === 'over';
+  const two = now < twoUntil, r = cam.poll(now, hands.filter(h => h.known && now - h.seen < 1500).map(h => h.zone)), vw = cam.video.videoWidth || 1280, vh = cam.video.videoHeight || 720, asp = vw / vh;
+  // on screen the two swords must be the ones on the player's left and right
+  const right = h => { const o = hands[1 - h.id]; return !o.known || now - o.seen > 900 ? 1 : (h.pos.x - o.pos.x) * flip() >= 0 ? 1 : -1; }, cut = h => s => { if (s) slash(facing(s), now < twoUntil ? right(h) : 1); };
   if (r.hands) {
-    const back = now - Math.max(blades[0].t, blades[1].t) > 1500;
-    for (const h of r.hands) blades[h.id].see(h, v, r.t);
-    hands = wield(r.hands.map(h => blades[h.id]), now);
-    if (hands.length) { if (back || !G.seenHand) snd.play('draw'); G.seenHand = true; G.sinceHand = 0; }
+    const back = now - Math.max(hands[0].seen, hands[1].seen) > 1500, late = r.hands.map(h => [hands[h.id], hands[h.id].see(h, r.t, asp, cam.motion)]);
+    shown = wield(r.hands.map(h => hands[h.id]), now); for (const [h, s] of late) if (s && shown.includes(h)) cut(h)(s);
+    if (shown.length) { if (back || !seenHand) snd.play('draw'); seenHand = true; lost = 0; }
   }
-  if (r.blobs !== undefined && playing) {
-    const swing = (bl, blob) => {
-      const p = blob && { x: v.mirror ? W - (v.ox + blob.x * v.vw * v.scale) : v.ox + blob.x * v.vw * v.scale, y: v.oy + blob.y * v.vh * v.scale, area: blob.area };
-      const u = bl.feel(p, now, M) || bl.glide(now, M); if (!u) return;
-      if (!two) { // the hand that swings is the sword hand
-        const alt = blades[1 - bl.id], q = bl.path[0]; if (q && !bl.stick && now - alt.t < 300 && Math.hypot(alt.x - q.x, alt.y - q.y) < Math.hypot(bl.x - q.x, bl.y - q.y) * .6) { mainHand = alt.id; alt.pose(now, dt, M); alt.path = bl.path; bl = alt; }
-        if (p && (now - bl.t > 700 || !bl.shown)) bl.appear(p.x, p.y); // swinging, but the model has not found the hand yet
-      }
-      strike(bl, u, now);
-    };
-    if (two) blades.forEach((b, i) => swing(b, r.blobs?.[i])); else swing(blades[mainHand], r.blobs?.[0]);
-  }
-  for (const bl of blades) {
-    if (!(two || bl.id === mainHand) || (now - bl.t > 330 && !bl.swing)) continue;
-    const w = bl.swing, p = bl.pose(now, dt, M); if (!p) continue;
-    const sw = swords[bl.id], st = sw.update(p, M * .64, M * 2.4, now); if (!playing) continue;
-    sweep(sw, st, now, w); if (w && !w.n && now - w.t0 > 70) { assist(w, sw, p.x, p.y); if (!w.n && now - w.t0 > 150) w.n = -1; }
+  if (r.frame) { if (now < twoUntil) for (const h of hands) cut(h)(h.frame(r.frame, cam.motion, hands[1 - h.id].known ? hands[1 - h.id].pos : null)); else cut(hands[main])(hands[main].frame(r.frame, cam.motion, null)); }
+  if (now - Math.max(hands[0].seen, hands[1].seen) > 600) shown = [];
+  // the hero holds the sword the way the player does
+  const mirror = (h, m) => { const on = h.known && now - h.seen < 450 && h.ang !== null ? 1 : 0, f = flip(); m.on = lerp(m.on || 0, on, 1 - Math.exp(-9 * dt)); if (on) { const k = 1 - Math.exp(-24 * dt), to = { x: clamp((h.pos.x / asp - .5) * f * 2.6, -1.2, 1.2), y: clamp((.56 - h.pos.y) * 2.6, -1.1, 1.3), dx: Math.cos(h.ang) * f, dy: -Math.sin(h.ang) }; for (const q in to) m[q] = lerp(m[q] ?? to[q], to[q], k); } return m; };
+  B.twin = two; if (two) { const o = hands[0].known && hands[1].known && right(hands[0]) < 0 ? [1, 0] : [0, 1]; B.mirror = mirror(hands[o[0]], live[o[0]] ||= {}); B.mirror.left = mirror(hands[o[1]], live[o[1]] ||= {}); } else { B.mirror = mirror(hands[main], live[main] ||= {}); B.mirror.left = null; }
+  // blade held level and still: guard. Sword held high with a full gauge: 無雙.
+  const h = hands[main], fresh = h.known && now - h.seen < 400, v = fresh ? Math.hypot(...h.velocity(2)) : 99, calm = v < 7; const m = B.mirror;
+  still = fresh && calm && Math.abs(m.dx) > .86 ? still + dt : 0; B.hero.block = still > .16 ? 1 : 0;
+  raised = fresh && calm && m.dy > .55 && h.pos.y < .33 ? raised + dt : 0; if (raised > .38 && B.rage >= 1) { raised = 0; B.musou(); ui.hud(); }
+}
+const forgetHands = () => { hands.forEach(h => h.reset()); shown = []; twoUntil = 0; live = {}; still = raised = 0; cam.fresh(); };
+
+// ---------- fingers: draw a line and the hero cuts along it
+const fingers = new Map(); let stick = null;
+const pipBox = () => { if (mode === 'touch' || !cam.live()) return null; const r = cam.video.videoWidth / cam.video.videoHeight, w = r > 1 ? M * (H > W ? .3 : .3) : M * .21, h = w / r, b = M * .016, m = M * .03 + b, over = scene === 'over'; return { x: (over ? W >= H : pipRight) ? W - w - m : m, y: H - h - m, w, h, b }; };
+function side(r) { pipRight = r; store.set('pip', r ? 'r' : 'l'); document.body.dataset.pip = r ? 'r' : 'l'; }
+cv.addEventListener('pointerdown', e => {
+  snd.unlock(); if (scene !== 'play' && scene !== 'over') return; const b = pipBox(), x = e.clientX, y = e.clientY; if (b && x > b.x - b.b && x < b.x + b.w + b.b && y > b.y - b.b && y < b.y + b.h + b.b) { side(!pipRight); return; }
+  try { cv.setPointerCapture(e.pointerId); } catch {}
+  if (mode === 'touch' && !stick && scene === 'play' && x < W * .36 && y > H * .5) { stick = { id: e.pointerId, x0: x, y0: y, x, y }; return; }
+  fingers.set(e.pointerId, { pts: [{ x, y, t: e.timeStamp }], from: { x, y }, down: performance.now(), src: null, cuts: 0 });
+});
+function drag(e) {
+  if (stick?.id === e.pointerId) { stick.x = e.clientX; stick.y = e.clientY; return; }
+  const f = fingers.get(e.pointerId); if (!f) return;
+  for (const q of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) {
+    const P = f.pts, a = { x: q.clientX, y: q.clientY, t: q.timeStamp }, z = P[P.length - 1]; if (a.t <= z.t) continue; P.push(a); while (P.length > 2 && a.t - P[0].t > 60) P.shift();
+    const o = P[0], dt = Math.max(4, a.t - o.t) / 1000, vx = (a.x - o.x) / dt, vy = (a.y - o.y) / dt, v = Math.hypot(vx, vy), S = f.src;
+    if (S) { const along = (vx * S.u[0] - vy * S.u[1]) / (v || 1); if (v < M * .5 || along < .25) { f.src = null; f.from = { x: a.x, y: a.y }; } else { if (a.t - S.t < 90) { const dx = a.x - f.from.x, dy = a.y - f.from.y, d = Math.hypot(dx, dy) || 1; S.u = [dx / d, -dy / d]; } continue; } }
+    if (v < M * .9) { f.from = { x: a.x, y: a.y }; continue; } const dx = a.x - f.from.x, dy = a.y - f.from.y, d = Math.hypot(dx, dy); if (d < M * .055) continue;
+    f.src = { u: [dx / d, -dy / d], t: a.t }; f.cuts++; slash(f.src, 1);
   }
 }
-function readInput(now, dt) {
-  if (mode !== 'touch' && !pointer) readCamera(now, dt);
-  if (pointer) {
-    const sw = swords[0], ax = W * .5, ay = H * 1.12, dx = pointer.x - ax, dy = pointer.y - ay, d = Math.hypot(dx, dy) || 1, a = [dx / d, dy / d, 0], L = M * .62, palm = M * .085, k = L + palm * .9;
-    const right = pointer.x >= (sw.lastX ?? pointer.x); sw.lastX = pointer.x;
-    const st = sw.update({ x: pointer.x - a[0] * k, y: pointer.y - a[1] * k, a, e: right ? [-a[1], a[0], 0] : [a[1], -a[0], 0], palm, t: now }, L, 1e9, now);
-    if (scene === 'play' || scene === 'over') sweep(sw, st, now);
-  }
-}
-cv.addEventListener('pointerdown', e => { snd.unlock(); if (scene !== 'play' && scene !== 'over') return; { const b = pipBox(); if (b && e.clientX > b.x - b.b && e.clientX < b.x + b.w + b.b && e.clientY > b.y - b.b && e.clientY < b.y + b.h + b.b) { pipRight = !pipRight; store.set('pip', pipRight ? 'r' : 'l'); return; } }
-  if (!pointer) { swords[0].seen = -1e9; swords[0].lastX = undefined; } pointer = { id: e.pointerId, x: e.clientX, y: e.clientY }; if (G) G.sinceHand = 0; });
-addEventListener('pointermove', e => { if (pointer?.id === e.pointerId) { pointer.x = e.clientX; pointer.y = e.clientY; } });
-for (const n of ['pointerup', 'pointercancel']) addEventListener(n, e => { if (pointer?.id === e.pointerId) pointer = null; });
+const TAPS = [[-.92, -.39], [.95, .3], [-.5, .87], [0, -1]]; let taps = 0;
+function lift(e) { if (stick?.id === e.pointerId) stick = null; const f = fingers.get(e.pointerId); if (!f) return; fingers.delete(e.pointerId); if (!f.cuts && performance.now() - f.down < 260 && e.type === 'pointerup') slash({ u: TAPS[taps++ % 4] }, 1); }
+addEventListener('pointermove', drag); addEventListener('pointerup', lift); addEventListener('pointercancel', lift);
 for (const n of ['gesturestart', 'dblclick', 'contextmenu']) document.addEventListener(n, e => e.preventDefault());
 document.addEventListener('touchmove', e => { if (scene !== 'menu') e.preventDefault(); }, { passive: false });
 
-// ---------- render
-/** Side window for the camera; tap it to move it to the other side. */
-function pipBox() {
-  if (mode === 'touch' || !cam.live()) return null;
-  const r = cam.video.videoWidth / cam.video.videoHeight, port = H > W, over = scene === 'over', w = r > 1 ? M * (port ? .3 : .32) : M * .22, h = w / r, b = M * .02, m = M * .025 + b;
-  return { x: (over ? !port : pipRight) ? W - w - m : m, y: (over && port ? H * .45 : H) - h - m, w, h, b };
+// ---------- keys
+const keys = new Set(), CUT = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+addEventListener('keydown', e => {
+  if (e.code === 'Escape') { if (scene === 'play') pause(); else if (scene === 'paused') resume(); return; } if (e.target.matches?.('input,button') && scene !== 'play') return; if (scene !== 'play' && scene !== 'over') return; snd.unlock();
+  if (CUT[e.code] || e.code === 'Space') e.preventDefault(); if (e.repeat) return; keys.add(e.code); if (e.code === 'Space') { B.musou(); ui.hud(); return; }
+  if (CUT[e.code]) { const u = [0, 0]; for (const k in CUT) if (keys.has(k)) { u[0] += CUT[k][0]; u[1] += CUT[k][1]; } const d = Math.hypot(...u); if (d) slash({ u: [u[0] / d, u[1] / d] }, 1); }
+});
+addEventListener('keyup', e => keys.delete(e.code)); addEventListener('blur', () => { keys.clear(); fingers.clear(); stick = null; });
+function readHands(now, dt) {
+  const S = B.stick, k = q => keys.has(q) ? 1 : 0; S.x = k('KeyD') - k('KeyA'); S.z = k('KeyS') - k('KeyW'); if (stick) { const r = M * .1, dx = stick.x - stick.x0, dy = stick.y - stick.y0, d = Math.hypot(dx, dy), q = Math.min(1, d / r); if (d > r) { stick.x0 += dx * (1 - r / d); stick.y0 += dy * (1 - r / d); } if (d > 6) { S.x = dx / d * q; S.z = dy / d * q; } } else { const l = Math.hypot(S.x, S.z); if (l > 1) { S.x /= l; S.z /= l; } } if (S.x || S.z) moving = true;
+  if (mode === 'touch') { let hold = keys.has('ShiftLeft') || keys.has('ShiftRight'); for (const f of fingers.values()) { const a = f.pts[f.pts.length - 1]; if (!f.src && now - f.down > 240 && now - a.t > 110) hold = true; } B.hero.block = hold ? 1 : 0; B.twin = false; B.mirror = hold ? { on: 1, x: -.1, y: .5, dx: -.98, dy: .1 } : null; }
+  else readCamera(now, dt);
 }
-function drawPip() {
-  const p = pipBox(); if (!p) return;
-  const mir = mode === 'front', seen = hands.length > 0; mount(c, p.x, p.y, p.w, p.h, p.b, seen);
-  c.save(); c.beginPath(); c.rect(p.x, p.y, p.w, p.h); c.clip();
-  c.save(); if (mir) { c.translate(p.x * 2 + p.w, 0); c.scale(-1, 1); } c.drawImage(cam.video, p.x, p.y, p.w, p.h); c.restore();
-  c.lineCap = 'round';
-  for (const h of hands) { // small drawn blade, so it is clear what the camera sees
-    const q = i => [p.x + (mir ? 1 - h.raw[i].x : h.raw[i].x) * p.w, p.y + h.raw[i].y * p.h], a = q(5), b = q(17), gx = (a[0] + b[0]) / 2, gy = (a[1] + b[1]) / 2, l = h.stick ? h.stick.len * p.h : p.h * .42;
-    for (const [w, col] of [[7, INK], [3.5, h.stick ? '#ffcf5c' : '#fff']]) { c.beginPath(); c.moveTo(gx - Math.cos(h.ang) * l * .25, gy - Math.sin(h.ang) * l * .25); c.lineTo(gx + Math.cos(h.ang) * l, gy + Math.sin(h.ang) * l); c.lineWidth = w; c.strokeStyle = col; c.stroke(); }
-  }
-  c.restore();
-}
-function render(now, dt) {
-  c.save();
-  if (G.shake > .3) { c.translate((R() - .5) * G.shake, (R() - .5) * G.shake); G.shake *= Math.exp(-9 * dt); }
-  drawScene(c, W, H, D, (Math.max(0, G.wave - 1) / 3 | 0) % SCENES, dt); drawPetals(c); drawSmoke(c);
-  if (G.dummy && !G.dummy.cut && G.dummy.born > 0) { const b = dummyBox(); shadow(b); c.save(); c.globalAlpha = clamp(G.dummy.born * 3, 0, 1); c.translate(b.x, b.y); c.scale(b.s, b.s); drawDummy(c, G.time); c.restore(); }
-  for (const f of [...G.foes].sort((a, b) => a.p - b.p)) {
-    const b = box(f); shadow(b); c.save(); c.globalAlpha = clamp((G.time - (f.at ??= G.time)) * 4, 0, 1); c.translate(b.x + (f.hit ? (R() - .5) * 14 : 0), b.y); c.scale(b.s, b.s); paintFoe(f)(c); c.restore();
-    if (f.st === 'wind') { const k = f.t / f.wind, y = lerp(b.top, b.bot, .45), q = lerp(b.h * .36, b.h * .13, k); c.lineWidth = 6 + 6 * k; c.strokeStyle = INK; c.beginPath(); c.arc(b.x, y, q, 0, 7); c.stroke(); c.lineWidth = 3 + 5 * k; c.strokeStyle = '#ff4a2e'; c.stroke(); }
-  }
-  drawHalves(c);
-  for (const s of G.stars) { if (s.p > .35) { c.strokeStyle = `rgba(255,74,46,${s.p})`; c.lineWidth = 4; c.beginPath(); c.arc(s.sx, s.sy, s.sr * (2.6 - 1.4 * s.p), 0, 7); c.stroke(); } shuriken(c, s.sx, s.sy, s.sr, s.t * 14); }
-  for (const s of swords) {
-    s.drawTrail(c, STYLES[style], now, M * .035); s.draw(c, STYLES[style], now);
-  }
-  drawPip(); drawTop(c); c.restore();
-  if (G.hurt > 0) { const g = c.createRadialGradient(W / 2, H / 2, M * .3, W / 2, H / 2, Math.hypot(W, H) * .55); g.addColorStop(0, 'rgba(226,59,34,0)'); g.addColorStop(1, `rgba(226,59,34,${Math.min(.8, G.hurt * .7)})`); c.fillStyle = g; c.fillRect(0, 0, W, H); }
-  if (scene === 'play' && G.combo >= 3) { const z = M * .1; c.font = `${z}px Brush, serif`; c.textAlign = 'right'; c.textBaseline = 'top'; c.lineJoin = 'round'; c.lineWidth = z * .16; c.strokeStyle = INK; const s = `${G.combo}連擊`, y = 78; c.strokeText(s, W - 22, y); c.fillStyle = G.combo >= 10 ? '#ff6a4d' : '#fff'; c.fillText(s, W - 22, y); }
-  if (DEBUG) { c.fillStyle = '#0f0'; c.font = '14px monospace'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText(`${fps.toFixed(0)} fps ${cam.info()} hands ${hands.length} speed ${(swords[0].speed / M).toFixed(1)} stick ${hands.map(h => h.stick ? (h.stick.seen ? 'seen' : 'held') : '-')}`, 20, H - 30); }
-}
-function shadow(b) { c.fillStyle = 'rgba(21,18,29,.35)'; c.beginPath(); c.ellipse(b.x, b.y - 4, b.h * .24, b.h * .035, 0, 0, 7); c.fill(); }
 
+// ---------- drawing over the picture
+function text(s, x, y, z, col, a = 1, sq = 1) { c.save(); c.globalAlpha = a; c.translate(x, y); c.scale(sq, sq); c.font = `${z}px Brush, serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round'; c.lineWidth = z * .17; c.strokeStyle = INK; c.strokeText(s, 0, 0); c.fillStyle = col; c.fillText(s, 0, 0); c.restore(); }
+function drawPip() {
+  const p = pipBox(); if (!p) return; const { x, y, w, h, b } = p, mir = mode === 'front', seen = shown.length > 0;
+  c.fillStyle = INK; c.fillRect(x - b - 3, y - b - 3, w + 2 * b + 6, h + 2 * b + 6); c.fillStyle = seen ? '#f6f2e8' : '#f6c9b8'; c.fillRect(x - b, y - b, w + 2 * b, h + 2 * b); const nx = Math.round((w + 2 * b) / (b / 2)), ny = Math.round((h + 2 * b) / (b / 2)), sw = (w + 2 * b) / nx, sh = (h + 2 * b) / ny; c.fillStyle = seen ? '#2f5e9e' : '#e23b22';
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) if ((i + j) % 2 && (i < 2 || j < 2 || i >= nx - 2 || j >= ny - 2)) c.fillRect(x - b + i * sw, y - b + j * sh, sw + .5, sh + .5); c.fillStyle = INK; c.fillRect(x - 3, y - 3, w + 6, h + 6);
+  c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip(); c.save(); if (mir) { c.translate(x * 2 + w, 0); c.scale(-1, 1); } c.drawImage(cam.video, x, y, w, h);
+  c.lineCap = 'round'; const now = performance.now(), line = (a, z, wd, col) => { c.beginPath(); c.moveTo(...a); c.lineTo(...z); c.lineWidth = wd; c.strokeStyle = col; c.stroke(); };
+  for (const q of shown) { // small drawn blade, so it is clear what the camera sees; and the last cut, as it was read
+    const X = x + q.pos.x * h, Y = y + q.pos.y * h, l = q.stick ? q.stick.len * h : h * .42, k = [X + Math.cos(q.ang) * l, Y + Math.sin(q.ang) * l], a = [X - Math.cos(q.ang) * l * .25, Y - Math.sin(q.ang) * l * .25]; line(a, k, 7, INK); line(a, k, 3.5, q.stick ? '#ffcf5c' : '#fff');
+    const s = q.stroke; if (s && now - s.t < 450) { const f = [x + s.from.x * h, y + s.from.y * h], L = h * .55, t = [f[0] + s.u[0] * L, f[1] + s.u[1] * L]; c.globalAlpha = 1 - (now - s.t) / 450; line(f, t, 11, INK); line(f, t, 6, '#ff6a4d'); c.globalAlpha = 1; } }
+  c.restore(); c.restore();
+}
+/** Where everybody is, seen from above. */
+function drawMap() {
+  const r = M * .078, x = W - r - 22, y = (H > W ? 104 : 96) + r, k = r / 17, h = B.hero; c.save(); c.globalAlpha = .82; c.fillStyle = 'rgba(21,18,29,.62)'; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); c.lineWidth = 3; c.strokeStyle = INK; c.stroke(); c.clip(); c.globalAlpha = 1; c.translate(x, y); c.rotate(B.cam.yaw);
+  for (const f of B.foes) { if (f.hp <= 0) continue; const big = f.boss || f.off; c.fillStyle = big ? '#ffcf5c' : '#ff5a3c'; c.beginPath(); c.arc((f.x - h.x) * k, (f.z - h.z) * k, big ? 5 : 2.4, 0, 7); c.fill(); } c.rotate(-h.yaw); c.fillStyle = '#9fdcff'; c.beginPath(); c.moveTo(0, -6); c.lineTo(4.5, 5); c.lineTo(-4.5, 5); c.fill(); c.restore();
+}
+function overlay() {
+  c.clearRect(0, 0, W, H); if (scene === 'menu' || scene === 'loading' || scene === 'error') return;
+  const h = B.hero, low = h.hp > 0 && h.hp < 30 ? .3 + .15 * Math.sin(performance.now() / 180) : 0, red = Math.max(ouch, low);
+  if (red > .02) { const g = c.createRadialGradient(W / 2, H / 2, M * .34, W / 2, H / 2, Math.hypot(W, H) * .55); g.addColorStop(0, 'rgba(226,59,34,0)'); g.addColorStop(1, `rgba(226,59,34,${red * .75})`); c.fillStyle = g; c.fillRect(0, 0, W, H); }
+  if (h.musou > 0) { c.save(); c.translate(W / 2, H / 2); c.fillStyle = 'rgba(255,255,255,.34)'; const R = Math.hypot(W, H) / 2, n = 22, s = performance.now() / 70 | 0; for (let i = 0; i < n; i++) { const a = (i + (s * 7 + i * 13) % 10 / 10) / n * 6.283, r0 = R * (.68 + ((s * 3 + i * 29) % 17) / 70), w = .012; c.beginPath(); c.moveTo(Math.cos(a) * r0, Math.sin(a) * r0); c.lineTo(Math.cos(a - w) * R * 1.1, Math.sin(a - w) * R * 1.1); c.lineTo(Math.cos(a + w) * R * 1.1, Math.sin(a + w) * R * 1.1); c.fill(); } c.restore(); bar($('rage').firstChild, h.musou / 4.6); }
+  if (B.cam.shot) { const k = clamp(Math.min(B.cam.shot.t * 7, (B.cam.shot.l - B.cam.shot.t) * 7), 0, 1) * H * .085; c.fillStyle = INK; c.fillRect(0, 0, W, k); c.fillRect(0, H - k, W, k); }
+  drawPip(); if (scene === 'play') { if (!B.cam.shot && B.phase !== 'intro') drawMap();
+    if (B.combo >= 5) { const z = M * (H > W ? .085 : .1), k = 1 + .25 * Math.max(0, 1 - (2.6 - B.comboT) * 7); c.globalAlpha = clamp(B.comboT * 2, 0, 1); text(`${B.combo}`, W - M * .16, H * .43, z * 1.5, B.combo >= 100 ? '#ff6a4d' : B.combo >= 30 ? '#ffdf6b' : '#fff', clamp(B.comboT * 2, 0, 1), k); text('連擊', W - M * .16, H * .43 + z * 1.12, z * .62, '#fff', clamp(B.comboT * 2, 0, 1)); c.globalAlpha = 1; }
+    if (stick) { const r = M * .1; c.lineWidth = 4; c.strokeStyle = 'rgba(246,242,232,.55)'; c.beginPath(); c.arc(stick.x0, stick.y0, r, 0, 7); c.stroke(); c.fillStyle = 'rgba(246,242,232,.75)'; c.beginPath(); c.arc(stick.x, stick.y, r * .42, 0, 7); c.fill(); } }
+  for (const w of words) { const k = w.t / w.l, pop = 1 + .7 * Math.max(0, 1 - w.t * 9), a = clamp((1 - k) * 4, 0, 1), z = w.size * Math.min(M, W * .8); let x = W / 2, y = H * (w.at === 'top' ? .25 : w.at === 'low' ? .74 : .42); if (w.on) { V.set(...w.on).project(eye); if (V.z > 1) continue; x = (V.x * .5 + .5) * W; y = (.5 - V.y * .5) * H - k * z * .6; } text(w.text, x, y, z, w.col, a, pop); }
+  if (DEBUG) { c.fillStyle = '#0f0'; c.font = '14px monospace'; c.textAlign = 'left'; c.textBaseline = 'top'; const i = gl.info.render; c.fillText(`${fps.toFixed(0)} fps x${scale.toFixed(2)} ${i.triangles / 1000 | 0}k tris ${i.calls} calls ${cam.info()} hands ${shown.length} v ${shown[0] ? Math.hypot(...shown[0].velocity()).toFixed(0) : '-'} foes ${B.foes.length} ${B.phase}`, 20, 90); }
+}
+
+// ---------- loop
+function hints() {
+  if (B.cam.shot) return setHint('');
+  if (B.phase === 'ready') { if (ready) return; return setHint(seenHand ? shown.length > 1 ? '兩支棍子，雙刀！揮下去就開戰' : shown[0]?.stick ? '認出棍子了，揮下去就開戰' : '揮刀，開戰' : since < 9 ? (mode === 'rear' ? '把另一隻手伸到鏡頭前，握拳像拿著刀' : '面對鏡頭，舉起拳頭，或握一支棍子') : '還看不到手。離鏡頭約一公尺、開亮一點，或直接用手指劃'); }
+  if (!['fight', 'boss'].includes(B.phase)) return setHint(''); if (mode !== 'touch' && lost > 2.5 && since > 4) return setHint('看不到你的手，把拳頭舉到鏡頭前');
+  if (B.rage >= 1) return setHint(mode === 'touch' ? '無雙滿了，按「無雙」' : '無雙滿了，把刀高舉過頭'); if (mode === 'touch' && B.ko < 6) return setHint(moving ? '在畫面上劃，往哪邊劃就往哪邊斬' : '劃過畫面就斬。左下角拖曳可以走動'); if (B.phase === 'fight' && B.ko >= 6 && B.ko < 14 && B.round === 0) return setHint(mode === 'touch' ? '按住不動是防禦' : '把刀橫著舉好不動，就是防禦'); setHint('');
+}
 let last = performance.now();
+function tick(dt, now, blind) {
+  since += dt; if (scene === 'play' || scene === 'over') { lost += dt; readHands(now, dt); if (ready > 0 && (ready -= dt) <= 0) { ready = 0; B.begin(); } }
+  if (scene !== 'paused') { B.step(dt, now); if (scene === 'play') hints(); ouch = Math.max(0, ouch - dt * 1.7); for (const w of words) w.t += dt; words = words.filter(w => w.t < w.l); } B.aimCamera(eye); if (blind) return; gl.render(B.scene, eye); overlay(); if (B.phase !== phase) { phase = B.phase; ui.hud(); }
+}
 function frame(now) {
-  requestAnimationFrame(frame);
-  const dt = clamp((now - last) / 1000, .001, .05); fps += (1000 / Math.max(1, now - last) - fps) * .05; last = now;
-  if (scene === 'menu' || scene === 'error') { if (now - posterAt > 40) { posterAt = now; drawPoster(c, W, H, now / 1000); fxTick(.04, W, H); drawPetals(c); } return; }
-  if ((scene !== 'play' && scene !== 'over') || !G) return;
-  const n = performance.now(); readInput(n, dt);
-  let g = dt; if (G.stop > 0) { G.stop -= dt; g = 0; } else if (G.slow > 0) { G.slow -= dt; g = dt * .28; }
-  if (g) step(g, n);
-  fxTick(g || .001, W, H); swords.forEach(s => s.tick(n, dt)); G.sinceHand += dt;
-  if (scene === 'play' && G.phase !== 'ready') setHint(mode !== 'touch' && G.sinceHand > 2.5 ? '看不到你的手，把拳頭舉到鏡頭前' : '');
-  if (scene === 'over' && G.dummy?.cut && G.cutAt > .8) return begin();
-  if (scene === 'play' || scene === 'over') render(performance.now(), dt);
+  requestAnimationFrame(frame); const ms = now - last; if (scene !== 'play' && scene !== 'over' && ms < 30) return; last = now; if (!B || document.hidden) return; adapt(ms, Math.min(.1, ms / 1000)); tick(clamp(ms / 1000, .001, .05), performance.now());
 }
 
 // ---------- flow
-function begin() { document.body.dataset.cam = mode === 'touch' ? '' : '1'; hands = []; mainHand = twoUntil = 0; blades = [new Blade(0), new Blade(1)]; cam.fresh(); clearFx(); G = newGame(); swords = [new Sword(), new Sword()]; pointer = null; G.time = 0; lives(); bossBar(); $('score').textContent = '0'; $('wave').textContent = ''; setHint(''); snd.music(false); last = performance.now(); go('play'); keepAwake(); }
+function reset(i) { B.reset(); B.load(i, 1); words = []; ouch = 0; wasFull = false; drop++; $('veil').classList.remove('on'); ui.boss(null); ui.hud(); setHint(''); fingers.clear(); stick = null; ready = 0; }
+function begin() {
+  const i = scene === 'over' ? B.index : from, cam1 = mode !== 'touch'; document.body.dataset.cam = cam1 ? '1' : ''; forgetHands(); main = 0; reset(i); B.parade(); since = 0; lost = 0; snd.music(false); go('play'); keepAwake(); last = performance.now();
+  if (cam1 && !seenHand) B.phase = 'ready'; else B.begin();
+}
 async function keepAwake() { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
+function finish() {
+  const best = +store.get('best3', 0), rec = B.score > best; if (rec) store.set('best3', B.score); const n = B.round * STAGES.length + B.index;
+  $('rank').textContent = n >= 8 || B.ko >= 700 ? '無雙' : B.ko >= 400 ? '劍聖' : B.ko >= 220 ? '劍豪' : B.ko >= 90 ? '武士' : B.ko >= 30 ? '浪人' : '足輕'; $('best').textContent = rec ? '新紀錄！' : `最高紀錄 ${best}`;
+  $('oScore').textContent = B.score; $('oKills').textContent = B.ko; $('oCombo').textContent = B.best; setHint(''); since = 0; ui.boss(null); go('over');
+}
 let run = 0;
 async function start(m) {
-  snd.unlock(); mode = m; const id = ++run;
-  if (m === 'touch') { cam.closeCamera(); return begin(); }
-  go('loading'); const show = k => { $('fill').style.transform = `scaleX(${k})`; $('loadtext').textContent = k < 1 ? `下載手部追蹤 ${Math.round(k * 100)}%（約 19 MB，只有第一次）` : '快好了…'; };
-  let step = 'camera';
-  try {
-    await cam.openCamera(m === 'front' ? 'user' : 'environment'); if (id !== run) return;
-    step = 'model'; await cam.load(show); if (id !== run) return;
-    begin();
-  } catch (e) { if (id !== run) return; console.error(e); cam.closeCamera(); fail(step, e); }
+  snd.unlock(); mode = m; seenHand = false; const id = ++run; if (m === 'touch') { cam.closeCamera(); return begin(); }
+  go('loading'); $('fill').style.transform = 'scaleX(0)'; $('loadtext').textContent = '準備鏡頭…'; const show = k => { $('fill').style.transform = `scaleX(${k})`; $('loadtext').textContent = k < 1 ? `下載手部追蹤 ${Math.round(k * 100)}%（約 19 MB，只有第一次）` : '快好了…'; };
+  let step = 'camera'; try { await cam.openCamera(m === 'front' ? 'user' : 'environment'); if (id !== run) return; step = 'model'; await cam.load(show); if (id !== run) return; begin(); }
+  catch (e) { if (id !== run) return; console.error(e); cam.closeCamera(); fail(step, e); }
 }
 function fail(step, e) {
   const deny = e.name === 'NotAllowedError' || e.name === 'SecurityError';
-  const [a, b] = step === 'model' ? ['手部追蹤沒有載入', '檢查一下網路，再試一次。'] :
+  const [a, b] = step === 'gl' ? ['這台裝置畫不出 3D', '請更新系統，或換一個瀏覽器再開一次。'] : step === 'model' ? ['手部追蹤沒有載入', '檢查一下網路，再試一次。'] :
     deny ? ['沒有鏡頭權限', '在 Safari 網址列旁的選單打開「網站設定」，把「相機」改成「允許」，再試一次。'] :
     e.name === 'NoApi' ? ['這個瀏覽器不能用鏡頭', '如果是從 LINE、Facebook 之類的 App 點進來，請改用 Safari 開啟這個網址。'] :
     ['打不開鏡頭', '可能有其他 App 正在使用鏡頭。關掉它們，再試一次。'];
   $('errTitle').textContent = a; $('errText').textContent = b; go('error');
 }
-function menu() { run++; snd.music(false); cam.closeCamera(); wake?.release?.().catch(() => {}); wake = null; G = null; clearFx(); go('menu'); }
-function pause() { if (scene !== 'play') return; pointer = null; snd.music(false); $('mute').textContent = `聲音：${snd.muted ? '關' : '開'}`; go('paused'); }
-async function resume() { snd.unlock(); if (mode !== 'touch' && !cam.nudge()) return start(mode); last = performance.now(); swords.forEach(s => s.seen = -1e9); blades = [new Blade(0), new Blade(1)]; cam.fresh(); go('play'); if (G.phase === 'wave' || G.phase === 'clear') snd.music(true); keepAwake(); }
+function menu() { run++; snd.music(false); cam.closeCamera(); wake?.release?.().catch(() => {}); wake = null; document.body.dataset.cam = ''; mode = 'touch'; reset(from); go('menu'); }
+const soundLabel = () => { $('mute').textContent = `聲音：${snd.muted ? '關' : '開'}`; };
+function pause() { if (scene !== 'play') return; fingers.clear(); stick = null; keys.clear(); snd.music(false); soundLabel(); go('paused'); }
+async function resume() { snd.unlock(); if (mode !== 'touch' && !cam.nudge()) { try { await cam.openCamera(mode === 'front' ? 'user' : 'environment'); } catch (e) { cam.closeCamera(); return fail('camera', e); } } forgetHands(); lost = 0; last = performance.now(); go('play'); if (['fight', 'boss', 'intro', 'clear'].includes(B.phase)) snd.music(true); keepAwake(); }
 
 $('front').onclick = () => start('front'); $('rear').onclick = () => start('rear'); $('touch').onclick = $('errTouch').onclick = () => start('touch');
-$('retry').onclick = () => start(mode); $('pause').onclick = pause; $('resume').onclick = resume; $('again').onclick = () => { snd.unlock(); begin(); };
-$('quit').onclick = $('home').onclick = $('errHome').onclick = menu;
-$('mute').onclick = () => { snd.setMuted(!snd.muted); $('mute').textContent = `聲音：${snd.muted ? '關' : '開'}`; };
-document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); else cam.nudge(); });
+$('retry').onclick = () => start(mode); $('pause').onclick = pause; $('resume').onclick = resume; $('again').onclick = () => { snd.unlock(); begin(); }; $('musou').onclick = () => { B.musou(); ui.hud(); };
+$('quit').onclick = $('home').onclick = $('errHome').onclick = menu; $('mute').onclick = () => { snd.setMuted(!snd.muted); soundLabel(); };
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); else cam.nudge(); }); addEventListener('resize', resize);
 
-for (const [k, s] of Object.entries(STYLES)) { const l = document.createElement('label'); l.style.setProperty('--g', s.glow); l.innerHTML = `<input type="radio" name="blade" value="${k}" ${k === style ? 'checked' : ''}><i></i>${s.name}`; $('blades').append(l); }
-$('blades').onchange = e => { style = e.target.value; store.set('blade', style); };
-$('dual').checked = store.get('dual') === '1'; $('dual').onchange = e => store.set('dual', e.target.checked ? '1' : '0');
-if (DEBUG) window.__sl = { wield, get G() { return G; }, swords, spawn, box, startWave, get hands() { return hands; }, get swordsNow() { return swords; } };
+const pick = (box, name, value, on, inner) => { const l = document.createElement('label'); l.innerHTML = `<input type="radio" name="${name}" value="${value}" ${on ? 'checked' : ''}>${inner}`; $(box).append(l); return l; };
+for (const [k, s] of Object.entries(STYLES)) pick('blades', 'blade', k, k === style, `<i></i>${s.name}`).style.setProperty('--g', s.glow); STAGES.forEach((s, i) => pick('stages', 'place', i, i === from, s.name));
+const paintBlade = () => B?.fx.glow.set(...STYLES[style].glow.map(v => v / 255)); $('blades').onchange = e => { style = e.target.value; store.set('blade', style); paintBlade(); }; $('stages').onchange = e => { from = +e.target.value; store.set('stage', from); curtain(() => reset(from)); };
+$('dual').checked = store.get('dual') === '1'; $('dual').onchange = e => store.set('dual', e.target.checked ? '1' : '0'); side(pipRight);
+
+if (gl) { gl.outputColorSpace = LinearSRGBColorSpace; U.tiles.value = tiles(); B = new Battle(ui); resize(); paintBlade(); reset(from); cv.addEventListener('webglcontextlost', e => { e.preventDefault(); pause(); }); requestAnimationFrame(frame); } else { resize(); fail('gl', {}); }
+if (DEBUG) window.__sl = { get B() { return B; }, hands, slash, tick, start, get scene() { return scene; }, get shown() { return shown; }, ui, begin };
 document.fonts?.load('40px Brush', '斬').catch(() => {});
-requestAnimationFrame(frame);
